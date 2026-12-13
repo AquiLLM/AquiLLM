@@ -1099,9 +1099,9 @@ Those counts establish background readiness, not answer usefulness.
 
 The corresponding Compose fix passes the graph mode explicitly to the five
 source-reading/writing roles in all four deployment configurations. The
-unset default remains legacy. The comparison feature is independently
-opt-in through RAG_COMPARISON_COVERAGE_ENABLED. It uses the same source,
-action, text, scoring and final passage limits as the successful experiment.
+unset default remains legacy. This experiment used the now-retired
+`RAG_COMPARISON_COVERAGE_ENABLED` switch and kept the source, action, text,
+scoring and final passage limits fixed.
 
 The separate corpus-addition comparison has now completed through normal
 retrieval, scoring, main-model synthesis and publication authorization.

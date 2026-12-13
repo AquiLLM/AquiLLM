@@ -1,6 +1,5 @@
 """Stage immutable structural chunks and atomically publish their exact owner."""
 from datetime import timedelta
-from uuid import UUID
 
 from django.db import transaction
 from django.utils import timezone

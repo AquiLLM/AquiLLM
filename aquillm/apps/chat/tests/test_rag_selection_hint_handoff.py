@@ -6,7 +6,10 @@ from types import SimpleNamespace
 import pytest
 
 from apps.chat.refs import CollectionsRef
-from apps.chat.tests.persisted_direct_test_support import close_direct_worker, persisted_direct_case
+from apps.chat.tests.persisted_direct_test_support import (
+    close_direct_worker as close_direct_worker,
+    persisted_direct_case,
+)
 from apps.chat.tests.test_rag_preservation_routes import configure, fake_search
 from lib.llm.types.conversation import Conversation
 from lib.llm.types.messages import UserMessage
@@ -25,6 +28,12 @@ async def test_existing_assessment_guides_normal_selection_without_more_calls(mo
     from lib.llm.types.response import LLMResponse
 
     configure(monkeypatch, windowed=True)
+    monkeypatch.setenv("RAG_PLANNER_EVIDENCE_LEADS_ENABLED", "0")
+    if not enabled:
+        monkeypatch.setattr(
+            "apps.chat.services.rag_selection_hints.bind_selection_hints",
+            lambda *args, **kwargs: pytest.fail("disabled hints must skip binding"),
+        )
     monkeypatch.setenv("RAG_ITERATIVE_RETRIEVAL_ENABLED", "1")
     monkeypatch.setenv("RAG_SELECTION_SUPPORT_HINTS_ENABLED", str(int(enabled)))
     monkeypatch.setenv("RAG_EVIDENCE_SELECTION_MODE", "adaptive")

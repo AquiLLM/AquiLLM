@@ -22,7 +22,11 @@ from storages.utils import clean_name
 from lib.parsers.source_contracts import SourceContractError, validate_artifact_ref
 from .source_artifacts import SourceArtifactIntegrityError, UnsupportedArtifactStorage
 from .source_storage_capture import (
-    CapturedSource, CHUNK_BYTES, check_deadline, _capture, _identity_digest, _read_bytes,
+    CHUNK_BYTES,
+    CapturedSource as CapturedSource,
+    _capture,
+    _read_bytes,
+    check_deadline,
 )
 
 

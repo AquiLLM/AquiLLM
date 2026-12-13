@@ -42,7 +42,8 @@ from .closed_graph_attempt_v2 import (
     _graph_observations,
 )
 from .graph_candidate_stage_v2 import _GraphSourceStage as _GraphSourceStage
-from .graph_failure_observations_v2 import limit_observations as _limit_observations
+# The closed graph attempt calls this through its captured operation owner.
+from .graph_failure_observations_v2 import limit_observations as _limit_observations  # noqa: F401
 from .production_runtime import (
     _NATIVE_GRAPH_RUN_V2 as _NATIVE_GRAPH_RUN_V2,
 )

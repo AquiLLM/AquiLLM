@@ -105,6 +105,9 @@ jobs:
           aquillm/apps/ingestion/tests/test_current_adoption_migration.py
           aquillm/apps/ingestion/tests/test_bounded_source_storage.py
           aquillm/apps/ingestion/tests/test_bounded_source_storage_local.py
+          aquillm/apps/ingestion/tests/test_archive_source_binding.py
+          aquillm/apps/ingestion/tests/test_source_artifacts.py
+          aquillm/apps/ingestion/tests/test_source_artifact_storage.py
           aquillm/apps/ingestion/tests/test_current_pdf_adoption_service.py
           aquillm/apps/ingestion/tests/test_current_pdf_adoption_admission.py
           aquillm/apps/documents/tests/test_current_adoption_transition.py
@@ -474,6 +477,7 @@ jobs:
           aquillm/apps/chat/tests/test_evidence_quality_review.py
           aquillm/apps/chat/tests/test_evidence_git_portability.py
           aquillm/apps/chat/tests/test_evidence_quality_seed.py
+          aquillm/apps/chat/tests/test_followup_ranking.py
           aquillm/apps/chat/tests/test_rag_acquisition.py
           aquillm/apps/chat/tests/test_rag_budget_boundaries.py
           aquillm/apps/chat/tests/test_rag_commit_fence.py
@@ -489,10 +493,13 @@ jobs:
           aquillm/apps/chat/tests/test_rag_fix_tool_deadlines.py
           aquillm/apps/chat/tests/test_rag_fix_window_cache.py
           aquillm/apps/chat/tests/test_rag_normal_handoff.py
+          aquillm/apps/chat/tests/test_rag_planner_evidence_leads.py
           aquillm/apps/chat/tests/test_rag_preservation_routes.py
           aquillm/apps/chat/tests/test_rag_provider_evidence_guard.py
           aquillm/apps/chat/tests/test_rag_query.py
           aquillm/apps/chat/tests/test_rag_refinement_routes.py
+          aquillm/apps/chat/tests/test_rag_selection_hint_binding.py
+          aquillm/apps/chat/tests/test_rag_selection_hint_handoff.py
           aquillm/apps/chat/tests/test_rag_source_continuity.py
           aquillm/apps/chat/tests/test_rag_source_continuity_integration.py
           aquillm/apps/chat/tests/test_rag_source_document_tools.py
@@ -524,6 +531,8 @@ jobs:
           aquillm/apps/documents/tests/test_rerank_http_cache.py
           aquillm/apps/documents/tests/test_retrieval_log_redaction.py
           aquillm/lib/llm/tests/test_budget_observation.py
+          aquillm/lib/llm/tests/test_citation_repair_output_limits.py
+          aquillm/lib/llm/tests/test_source_bound_citation_repair.py
           aquillm/lib/llm/tests/test_direct_synthesis_grounding.py
           aquillm/lib/llm/tests/test_evidence_observation.py
           --ds=aquillm.settings_projection_test -q --tb=short

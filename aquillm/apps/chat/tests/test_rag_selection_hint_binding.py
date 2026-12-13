@@ -1,6 +1,7 @@
 """Assessment pointers stay turn-local hints and never create source authority."""
 from dataclasses import replace
 from hashlib import sha256
+from threading import Event, Thread
 from types import SimpleNamespace
 
 import pytest
@@ -147,3 +148,39 @@ def test_reentrant_capture_and_abandoned_handoff_cannot_reuse_hints(bound_case):
         clear_selection_hints(c.runtime, original)
         assert c.runtime._selection_support_hints is replacement
         assert consume_selection_hints(c.runtime, c.prepared, c.pool, QUESTION)
+
+
+@pytest.mark.parametrize("boundary", ["bind", "cleanup"])
+def test_hint_handoff_never_waits_for_a_timed_out_source_worker(bound_case, boundary):
+    from apps.chat.services.rag_selection_hints import (
+        bind_selection_hints, clear_selection_hints, consume_selection_hints,
+    )
+
+    case = bound_case
+    runtime = case.runtime
+    entered, release, stalled = Event(), Event(), Event()
+
+    def hold_source_lock():
+        with runtime.lock:
+            entered.set()
+            if not release.wait(1):
+                stalled.set()
+
+    with source_runtime_scope(runtime):
+        if boundary == "cleanup":
+            record = bind_selection_hints(runtime, QUESTION, case.assessment, case.sources)
+            assert record is not None
+        worker = Thread(target=hold_source_lock)
+        worker.start()
+        try:
+            assert entered.wait(2)
+            if boundary == "bind":
+                record = bind_selection_hints(runtime, QUESTION, case.assessment, results=())
+                assert record is None
+            else:
+                clear_selection_hints(runtime, record)
+        finally:
+            release.set()
+            worker.join(2)
+        assert not stalled.is_set()
+        assert consume_selection_hints(runtime, case.prepared, case.pool, QUESTION) == ()

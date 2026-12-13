@@ -5,6 +5,29 @@ import pytest
 from .test_source_bound_citation_repair import A, B, complete
 
 
+@pytest.mark.parametrize("continuation_stop", [None, "max_tokens", "stop"])
+async def test_only_complete_cited_text_survives_a_cutoff(monkeypatch, continuation_stop):
+    from lib.llm.types.response import LLMResponse
+
+    monkeypatch.setenv("LLM_CONTINUE_ON_CUTOFF", "1")
+    good = f"- Pump XR-27 ran for 8 hours only during the dry trial {B}."
+    draft = good + "\nThe exception applies only when"
+    continuation = None
+    if continuation_stop:
+        tail = "the trial is dry." if continuation_stop == "stop" else "the trial is"
+        continuation = LLMResponse(
+            text=tail, tool_call={}, stop_reason=continuation_stop,
+            input_usage=1, output_usage=1,
+        )
+    final, _ = await complete(
+        draft, "", monkeypatch, draft_stop="length", continuation=continuation,
+    )
+    if continuation_stop == "stop":
+        assert final.split() == (draft + " the trial is dry.").split()
+    else:
+        assert final == good
+
+
 async def test_local_vllm_repair_reserves_output_for_visible_citation_edits(
     monkeypatch,
 ):

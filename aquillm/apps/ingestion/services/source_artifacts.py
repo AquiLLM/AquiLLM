@@ -6,9 +6,6 @@ resolved occurrence to its own output/document and enforce that document's scope
 
 from __future__ import annotations
 
-# The transient-source verifier consumes these existing module attributes.
-import io
-import zipfile
 from dataclasses import asdict
 from hashlib import sha256
 from pathlib import Path
@@ -21,11 +18,8 @@ from lib.parsers.source_contracts import (
     SourceArtifactOccurrenceRefV1,
     SourceArtifactRefV1,
     SourceContractError,
-    canonical_archive_entry_name,
     occurrence_key,
     source_artifact_ref,
-    validate_archive_lineage,
-    validate_artifact_ref,
 )
 
 

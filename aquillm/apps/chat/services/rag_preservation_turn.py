@@ -12,11 +12,7 @@ from apps.chat.services.rag_config import (
     direct_rag_top_k,
     rag_preservation_config,
 )
-from apps.chat.services.rag_coverage import recheck_support
-from apps.chat.services.rag_pipeline_messages import (
-    _append_retrieval_messages,
-    _latest_user_message,
-)
+from apps.chat.services.rag_pipeline_messages import _latest_user_message
 from apps.chat.services.rag_selection_coordinator import (
     prepare_selection_turn,
     revalidate_selection_turn,
@@ -146,10 +142,12 @@ async def finish_preservation(
         stage="direct_synthesis", assessment=acquired.assessment, stop_reason=acquired.stop_reason,
         notice=notice, auxiliary=auxiliary_handoff, initial_acquired=initial_acquired)
 
-    use_hints = support_hints_enabled() or (acquired.assessment.leads and evidence_leads_enabled())
-    hints = bind_selection_hints(runtime, question, acquired.assessment,
-        source_views(acquired.results) if use_hints else ())
     followup_query = completed_followup(acquired.attempts, question)
+    hints = None
+    if support_hints_enabled() or (acquired.assessment.leads and evidence_leads_enabled()):
+        hints = bind_selection_hints(
+            runtime, question, acquired.assessment, results=acquired.results,
+        )
     try:
         _, packet, raw = await bounded_retrieval(
             prepare_source_tool_handoff(

@@ -2,9 +2,8 @@
 
 import re
 from dataclasses import dataclass
-from os import getenv
 
-from django.core.exceptions import ImproperlyConfigured
+from .rag_preservation_config import ranking_hint_enabled
 
 LEAD_POLICY = "quoted-evidence-leads-v1"
 
@@ -18,13 +17,7 @@ class EvidenceLead:
 
 
 def evidence_leads_enabled():
-    name = "RAG_PLANNER_EVIDENCE_LEADS_ENABLED"
-    value = getenv(name, "0").strip().lower()
-    if value in {"0", "false", "off", "no"}:
-        return False
-    if value in {"1", "true", "on", "yes"}:
-        return True
-    raise ImproperlyConfigured(f"invalid {name}")
+    return ranking_hint_enabled("RAG_PLANNER_EVIDENCE_LEADS_ENABLED")
 
 
 def resolve_leads(records, views, budget):

@@ -21,7 +21,10 @@ ROWS = [
 A, B = "[doc:trial chunk:1]", "[doc:trial chunk:2]"
 
 
-async def complete(draft, repair, monkeypatch, *, repair_stop=None, outcome="partial"):
+async def complete(
+    draft, repair, monkeypatch, *, repair_stop=None, outcome="partial",
+    draft_stop=None, continuation=None,
+):
     monkeypatch.setenv("RAG_APPEND_CITATION_SOURCES", "0")
     messages = [
         UserMessage(content="Which pump ran during the dry trial?"),
@@ -37,6 +40,9 @@ async def complete(draft, repair, monkeypatch, *, repair_stop=None, outcome="par
     class Model:
         base_args = {}
 
+        async def _continue_cutoff_response(self, **kwargs):
+            return continuation
+
         async def get_message(self, **kwargs):
             calls.append(kwargs)
             repairing = kwargs.get("_synthesis_phase") == "citation_repair"
@@ -44,7 +50,7 @@ async def complete(draft, repair, monkeypatch, *, repair_stop=None, outcome="par
             return LLMResponse(
                 text=text,
                 tool_call={},
-                stop_reason=(repair_stop if repairing else None)
+                stop_reason=(repair_stop if repairing else draft_stop)
                 or ("stop" if text else "length"),
                 input_usage=1,
                 output_usage=1,

@@ -30,6 +30,8 @@ class SourceRuntime:
     windows: dict = field(default_factory=dict, repr=False)
     lock: RLock = field(default_factory=RLock, repr=False)
     observation: dict = field(default_factory=dict, repr=False)
+    # Abandoning optional ranking hints must never wait for database work.
+    hint_lock: RLock = field(default_factory=RLock, init=False, repr=False, compare=False)
 
 
 _RUNTIME = ContextVar("source_runtime", default=None)
@@ -295,6 +297,4 @@ def _source_body_rows(queryset, frozen, budget, allowed, cache, *, refresh=False
     )
     from .source_body_batch import _materialize_body_batch
 
-    return _materialize_body_batch(
-        queryset, frozen, budget, allowed, cache, metadata, refresh=refresh
-    )
+    return _materialize_body_batch(queryset, frozen, budget, allowed, cache, metadata, refresh=refresh)

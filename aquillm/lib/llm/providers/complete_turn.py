@@ -15,93 +15,41 @@ from . import fallback_heuristics as fb
 from . import final_stream, visibility
 from . import rag_citations as citations
 from .complete_turn_continuation import (
+    is_truncated_draft,
     _continuation_separator as _continuation_separator,
-)
-from .complete_turn_continuation import (
     _largest_common_prefix as _largest_common_prefix,
-)
-from .complete_turn_continuation import (
     _largest_suffix_prefix_overlap as _largest_suffix_prefix_overlap,
-)
-from .complete_turn_continuation import (
     _repair_continuation_seam as _repair_continuation_seam,
-)
-from .complete_turn_continuation import (
     _suffix_prefix_overlap_threshold as _suffix_prefix_overlap_threshold,
-)
-from .complete_turn_continuation import (
     _trim_duplicate_continuation_prefix as _trim_duplicate_continuation_prefix,
 )
 from .complete_turn_policy import (
     DIRECT_SYNTHESIS_GROUNDING as DIRECT_SYNTHESIS_GROUNDING,
-)
-from .complete_turn_policy import (
     _auto_tool_followup_direct_retry_enabled,
-)
-from .complete_turn_policy import (
     _compact_summary_fallback_enabled as _compact_summary_fallback_enabled,
-)
-from .complete_turn_policy import (
     _conversation_used_whole_document as _conversation_used_whole_document,
-)
-from .complete_turn_policy import (
     _direct_answer_retry_max_tokens as _direct_answer_retry_max_tokens,
-)
-from .complete_turn_policy import (
     _env_int as _env_int,
-)
-from .complete_turn_policy import (
     _env_optional_cap as _env_optional_cap,
-)
-from .complete_turn_policy import (
     _extractive_evidence_ui_enabled as _extractive_evidence_ui_enabled,
-)
-from .complete_turn_policy import (
     _general_answer_max_tokens as _general_answer_max_tokens,
-)
-from .complete_turn_policy import (
     _post_tool_evidence_retry_enabled as _post_tool_evidence_retry_enabled,
-)
-from .complete_turn_policy import (
     _post_tool_global_max as _post_tool_global_max,
-)
-from .complete_turn_policy import (
     _post_tool_output_ceiling as _post_tool_output_ceiling,
-)
-from .complete_turn_policy import (
     _post_tool_synthesis_retry_count as _post_tool_synthesis_retry_count,
-)
-from .complete_turn_policy import (
     _resolve_continuation_max_tokens as _resolve_continuation_max_tokens,
-)
-from .complete_turn_policy import (
     _resolve_post_tool_max_tokens as _resolve_post_tool_max_tokens,
-)
-from .complete_turn_policy import (
     _resolve_tool_step_max_tokens as _resolve_tool_step_max_tokens,
-)
-from .complete_turn_policy import (
     _tool_call_retry_max_tokens as _tool_call_retry_max_tokens,
 )
 from .complete_turn_sources import (
     _append_citation_sources_if_missing as _append_citation_sources_if_missing,
-)
-from .complete_turn_sources import (
     _build_sources_block as _build_sources_block,
-)
-from .complete_turn_sources import (
     _collect_source_refs_from_tool_message as _collect_source_refs_from_tool_message,
-)
-from .complete_turn_sources import (
     _doc_ref as _doc_ref,
-)
-from .complete_turn_sources import (
     _latest_user_requested_image as _latest_user_requested_image,
-)
-from .complete_turn_sources import (
     _select_source_refs_for_response as _select_source_refs_for_response,
 )
-from .image_policy import CONDITIONAL_IMAGE_INSTRUCTION
 from .request_observability import (
     current_correlation_id,
     current_stage,
@@ -443,7 +391,6 @@ async def complete_conversation_turn(
     """Complete one assistant turn: tools, LLM call, retries, and fallbacks."""
     if len(conversation) < 1:
         return conversation, "unchanged"
-    system_prompt = conversation.system
     messages_for_bot = [
         message
         for message in conversation
@@ -766,13 +713,7 @@ async def complete_conversation_turn(
             after_tool_result=is_post_tool_result_turn
         )
 
-    stop_reason_normalized = str(response.stop_reason or "").strip().lower()
-    if (
-        (not response_tool_call)
-        and response_text.strip()
-        and stop_reason_normalized in {"length", "max_tokens"}
-        and fb.looks_cut_off(response_text)
-    ):
+    if not response_tool_call and is_truncated_draft(response.stop_reason, response_text):
         preserve_partial_response = fb.should_preserve_cutoff_partial(response_text)
         continuation_response: LLMResponse | None = None
         continuation_text = ""
@@ -849,6 +790,12 @@ async def complete_conversation_turn(
                 )
                 if recovered:
                     response_text = recovered
+    # Check the effective draft after any continuation, before a notice can
+    # hide an unfinished sentence. An accepted citation repair supersedes it.
+    incomplete_draft = (
+        rag_answer and not response_tool_call
+        and is_truncated_draft(response.stop_reason, response_text)
+    )
     if is_post_tool_result_turn and (not response_tool_call):
         retrieval_notice = document_retrieval_notice(last_message)
         if retrieval_notice:
@@ -856,7 +803,6 @@ async def complete_conversation_turn(
                 response_text, retrieval_notice
             )
     citation_repair_failed = False
-    incomplete_repair = False
     if enforce_citations and (not response_tool_call):
         from .rag_citation_evidence import misplaced_identifiers
 
@@ -885,9 +831,9 @@ async def complete_conversation_turn(
                 stream_message_uuid=stream_message_uuid,
             )
             if repair is not None:
-                response, response_text, misplaced, incomplete_repair = repair
+                response, response_text, misplaced, incomplete_draft = repair
                 response_tool_call = {}
-        citation_repair_failed = incomplete_repair or bool(misplaced) or (
+        citation_repair_failed = incomplete_draft or bool(misplaced) or (
             not citations.response_has_required_citations(
                 response_text, citation_allowlist,
                 require_cited_numeric_claims=require_cited_numeric_claims,
@@ -953,7 +899,7 @@ async def complete_conversation_turn(
         else:
             # Keep the entire cut-off draft for presentation checks. Only its
             # independently recoverable complete units can reach the final text.
-            options = {"incomplete_draft": True} if incomplete_repair else {}
+            options = {"incomplete_draft": True} if incomplete_draft else {}
             answer = await publication.finalize(new_msg.content, **options)
             bind_answer(new_msg, answer, publication)
     if (
