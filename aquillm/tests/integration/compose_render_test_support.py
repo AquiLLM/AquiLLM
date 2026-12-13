@@ -60,6 +60,9 @@ def render_compose_with_reviewed_env(
                 "POSTGRES_PASSWORD",
                 "STORAGE_ACCESS_KEY",
                 "STORAGE_SECRET_KEY",
+                # production.yml requires this via ${MEM0_QDRANT_API_KEY:?...};
+                # supply a placeholder so the contract can render.
+                "MEM0_QDRANT_API_KEY",
             )
         }
         values.update(environment_overrides or {})
