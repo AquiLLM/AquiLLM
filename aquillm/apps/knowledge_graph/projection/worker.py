@@ -6,6 +6,8 @@ from uuid import UUID
 
 from django.utils import timezone
 
+from .database_deadline import current_operation, projection_operation
+from .driver_lifecycle import OwnedProjectionRepository, release_owned_repository
 from .memgraph_repository import MemgraphProjectionRepository
 from .projection_lease import (
     _backend_transient,
@@ -62,7 +64,8 @@ def _projection_settings():
 
 
 def _memgraph_repository():
-    return memgraph_projection_repository(_projection_settings())
+    repository = memgraph_projection_repository(_projection_settings())
+    return OwnedProjectionRepository(repository, repository._driver.close)
 
 
 def _function_state_repository() -> FunctionProjectionStateRepository:
@@ -116,8 +119,27 @@ def _expected_manifest(bundle, private_mapping_checksum: str):
 def project_generation(
     *, projection_id: UUID, lease_owner: str
 ) -> ProjectionRunOutcomeV1:
-    identifier = _identifier(projection_id)
     settings = _projection_settings()
+    outcome = None
+    try:
+        with projection_operation(
+            getattr(settings, "projection_job_timeout_ms", 300000),
+            call_timeout_ms=min(settings.projection_timeout_ms, 5000),
+        ):
+            outcome = _project_generation(
+                projection_id=projection_id, lease_owner=lease_owner, settings=settings
+            )
+        return outcome
+    except TimeoutError:
+        if outcome is None:
+            raise
+        # A completed ready CAS (or handled ambiguous transition) must never
+        # become a staging retry merely because context cleanup crossed the end.
+        return outcome
+
+
+def _project_generation(*, projection_id, lease_owner, settings):
+    identifier = _identifier(projection_id)
     using = _state_using()
     state_repository = FunctionProjectionStateRepository(
         state_using=using,
@@ -126,6 +148,7 @@ def project_generation(
     )
     token = _STATE_REPOSITORY.set(state_repository)
     graph_ready_transition_started = False
+    owned_graph = None
     try:
         lease = claim_projection_lease(
             projection_id=identifier,
@@ -165,18 +188,21 @@ def project_generation(
                 using=using,
             )
             graph = _memgraph_repository()
-            timeout = settings.projection_timeout_ms / 1_000.0
+            if type(graph) is OwnedProjectionRepository:
+                owned_graph, graph = graph, graph.repository
+            timeout = min(settings.projection_timeout_ms, 5000) / 1_000.0
             graph.write_staging_generation(
                 bundle=bundle,
                 private_mapping_checksum=private_checksum,
                 batch_size=settings.projection_batch_size,
-                timeout_seconds=timeout,
+                timeout_seconds=min(timeout, current_operation().remaining_ms() / 1000),
+                frontier_index=True,
             )
             heartbeat.check()
             expected = _expected_manifest(bundle, private_checksum)
             validation = graph.validate_generation(
                 expected=expected,
-                timeout_seconds=timeout,
+                timeout_seconds=min(timeout, current_operation().remaining_ms() / 1000),
             )
             heartbeat.check()
             if not validation.valid:
@@ -187,7 +213,7 @@ def project_generation(
                     bundle.generation.generation_key
                 ),
                 validation_checksum=validation.validation_checksum,
-                timeout_seconds=timeout,
+                timeout_seconds=min(timeout, current_operation().remaining_ms() / 1000),
             )
         # The heartbeat is joined before a fresh renewal and the authoritative
         # CAS. A successful CAS clears the lease and must never race another pulse.
@@ -237,6 +263,8 @@ def project_generation(
         return ProjectionRunOutcomeV1(identifier, False, code.value)
     finally:
         _STATE_REPOSITORY.reset(token)
+        if owned_graph is not None:
+            release_owned_repository(owned_graph)
 
 
 __all__ = ["ProjectionRunOutcomeV1", "project_generation"]

@@ -1,5 +1,6 @@
 # ruff: noqa: E501
 from __future__ import annotations
+from apps.knowledge_graph.retrieval.native_seed_metadata_layout import layout as _metadata_layout
 
 import re
 import uuid
@@ -13,6 +14,7 @@ from apps.documents.models import TextChunk
 
 from .artifacts import GraphArtifact
 from .projection_lifecycle_validation import validate_projection_lifecycle
+from .representation_binding import binding_constraint, validate_projection_binding
 
 _CHECKSUM = re.compile(r"^[0-9a-f]{64}$")
 _MAX_BIGINT = 2**63 - 1
@@ -31,18 +33,15 @@ _ACTIVE_IDENTITY_FIELDS = ("collection", "artifact", "schema_version", "projecti
 _NONNEGATIVE_COUNTS = Q(entity_count__gte=0) & Q(relation_semantics_count__gte=0) & Q(relation_count__gte=0) & Q(evidence_count__gte=0) & Q(entity_mention_count__gte=0) & Q(chunk_count__gte=0) & Q(attempt_count__gte=0)
 # fmt: on
 
-
 def _validate_checksum(errors: dict[str, str], name: str, value: object) -> None:
     if type(value) is not str or _CHECKSUM.fullmatch(value) is None:
         errors[name] = "Value must be a lowercase SHA-256 checksum."
-
 
 def _validate_token(errors: dict[str, str], name: str, value: object) -> None:
     # fmt: off
     if type(value) is not str or not value or value != value.strip() or any(ord(character) < 32 or ord(character) == 127 for character in value):
         errors[name] = "Value must be a bounded canonical token."
     # fmt: on
-
 
 class ProjectionAuthorityModel(models.Model):
     class Meta:
@@ -100,6 +99,8 @@ class CollectionGraphProjection(ProjectionAuthorityModel):
         FAILED = "failed", "Failed"
         SUPERSEDED = "superseded", "Superseded"
 
+    representation_snapshot = models.JSONField(null=True, blank=True, default=None, editable=False)
+    representation_digest = models.CharField(max_length=64, null=True, blank=True, default=None, editable=False)
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     generation_key = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
     # fmt: off
@@ -136,6 +137,7 @@ class CollectionGraphProjection(ProjectionAuthorityModel):
     class Meta:
         app_label = "apps_knowledge_graph"
         constraints = [
+            binding_constraint("kg_projection_representation_pair"),
             models.UniqueConstraint(
                 fields=["generation_key"], name="kg_projection_generation_unique"
             ),  # fmt: skip
@@ -193,6 +195,7 @@ class CollectionGraphProjection(ProjectionAuthorityModel):
         ):
             if getattr(self, name) < 0:
                 errors[name] = "Projection counts must be nonnegative."
+        validate_projection_binding(self)
         validate_projection_lifecycle(self, errors, _FAILURE_CODES)
         if errors:
             raise ValidationError(errors)
@@ -279,3 +282,5 @@ class GraphProjectionOutbox(ProjectionAuthorityModel):
             errors["last_failure_code"] = "Failure code must be a fixed safe token."
         if errors:
             raise ValidationError(errors)
+
+_NATIVE_METADATA_LAYOUTS = tuple(_metadata_layout(m) for m in (CollectionGraphMembershipState,))

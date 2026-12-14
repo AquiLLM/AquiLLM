@@ -28,6 +28,16 @@ def _bool(name: str) -> bool:
     return value in _TRUE
 
 
+def ranking_hint_enabled(name: str) -> bool:
+    """Reject ambiguous opt-ins instead of silently changing ranking behavior."""
+    try:
+        return _bool(name)
+    except ValueError as exc:
+        from django.core.exceptions import ImproperlyConfigured
+
+        raise ImproperlyConfigured(f"invalid {name}") from exc
+
+
 @dataclass(frozen=True, slots=True)
 class PreservationConfig:
     rerank_text_mode: str = "legacy"

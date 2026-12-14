@@ -8,7 +8,11 @@ from uuid import UUID
 
 from django.conf import settings
 from django.contrib.auth.models import User
+from django.db import models
 
+from .native_closed_seed_policy_predicates import (
+    _POLICY_PREDICATE_DEFINITIONS as _POLICY_PREDICATE_DEFINITIONS,
+)
 from .retrieval_authorization import (
     OpaquePrincipalReference,
     RetrievalAuthorizationContext,
@@ -93,6 +97,7 @@ class DjangoCollectionRetrievalPermissionPolicy:
             CollectionPermission.objects.using(database_alias)
             .filter(
                 user_id=principal_id,
+                user__is_active=True,
                 collection_id__in=selected_collection_ids,
                 permission__in=("VIEW", "EDIT", "MANAGE"),
             )
@@ -107,6 +112,82 @@ class DjangoCollectionRetrievalPermissionPolicy:
                 .values_list("collection_id", "id")
             )
         return tuple(sorted(rows, key=lambda row: (row[0], row[1].int)))
+
+    def current_authorized_selected_document_scope(
+        self,
+        *,
+        principal,
+        database_alias,
+        selected_collection_ids,
+        selected_document_ids,
+        read_budget,
+    ):
+        from apps.collections.models import CollectionPermission
+        from apps.documents.models.document import _get_document_types
+        from apps.documents.services._uuid_membership import uuid_membership
+        from apps.knowledge_graph.retrieval.graph_seed_reads_v2 import seed_query_rows
+
+        principal_id = self._principal_id(principal)
+        if not selected_collection_ids or not selected_document_ids:
+            return ()
+        authorized = seed_query_rows(
+            CollectionPermission.objects.using(database_alias)
+            .filter(
+                user_id=principal_id,
+                user__is_active=True,
+                collection_id__in=selected_collection_ids,
+                permission__in=("VIEW", "EDIT", "MANAGE"),
+            )
+            .order_by("collection_id")
+            .values_list("collection_id", flat=True),
+            maximum=len(selected_collection_ids),
+            budget=read_budget,
+        )
+        if not authorized:
+            return ()
+        models = tuple(_get_document_types())
+        membership = uuid_membership(
+            ("id",), tuple((value,) for value in selected_document_ids),
+            using=database_alias,
+            fields=tuple(model._meta.get_field("id") for model in models),
+        )
+        queries = tuple(
+            model._base_manager.using(database_alias)
+            .filter(
+                membership,
+                collection_id__in=authorized,
+            )
+            .order_by()
+            .values_list("collection_id", "id")
+            for model in models
+        )
+        combined = queries[0].union(*queries[1:], all=True)
+        rows = seed_query_rows(
+            combined.order_by("collection_id", "id"),
+            maximum=len(selected_document_ids) + 1,
+            budget=read_budget,
+        )
+        return tuple(sorted(rows, key=lambda row: (row[0], row[1].int)))
+
+
+# Captured beside the definition: a class override before the private helper is
+# imported must never become that helper's definition of the builtin policy.
+_NATIVE_POLICY_METHODS = (
+    ("_principal_id", DjangoCollectionRetrievalPermissionPolicy._principal_id),
+    ("opaque_principal_reference", DjangoCollectionRetrievalPermissionPolicy.opaque_principal_reference),
+    ("current_authorized_document_scope", DjangoCollectionRetrievalPermissionPolicy.current_authorized_document_scope),
+    ("current_authorized_selected_document_scope", DjangoCollectionRetrievalPermissionPolicy.current_authorized_selected_document_scope),
+)
+_NATIVE_PRINCIPAL_TYPE = User
+_NATIVE_MANAGER_METHODS = tuple((name, getattr(models.Manager, name))
+                               for name in ("get_queryset", "using"))
+_NATIVE_QUERYSET_METHODS = tuple((name, getattr(models.QuerySet, name))
+                                for name in ("using", "filter", "order_by", "values_list", "union",
+                                             "__getitem__", "_filter_or_exclude", "_chain", "_clone", "_fetch_all"))
+_NATIVE_FIELD_METHODS = tuple((kind, tuple((name, getattr(kind, name, None)) for name in (
+    "get_prep_value", "get_db_prep_value", "get_db_prep_save", "get_db_converters", "from_db_value", "to_python",
+))) for kind in (models.UUIDField, models.ForeignKey, models.AutoField, models.BigAutoField,
+                 models.BooleanField, models.CharField))
 
 
 def _hybrid_enabled() -> bool:

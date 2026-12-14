@@ -1,13 +1,11 @@
-"""Dependency-free ASGI service for four fixed projected-topology reads."""
+"""Dependency-free ASGI service for fixed projected-topology reads."""
 
-from __future__ import annotations
-
-from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from functools import partial
 from hmac import compare_digest
 from os import environ
 from time import monotonic
-from typing import Any, Final
+from typing import Final
 
 from apps.knowledge_graph.projection.memgraph_driver import Neo4jMemgraphDriver
 from apps.knowledge_graph.projection.topology_adapter import (
@@ -16,7 +14,6 @@ from apps.knowledge_graph.projection.topology_adapter import (
 
 from .contracts import TopologyFailureReason, TopologyQueryName
 from .failures import TopologyLoadError, TopologyResultCapError
-from .gateway_workers import GATEWAY_WORKERS
 from .gateway_config import (
     TopologyGatewaySettings,
     load_topology_gateway_settings,
@@ -25,11 +22,35 @@ from .gateway_contracts import (
     SCHEMA_CHECKSUM,
     SCHEMA_VERSION,
     GatewayFailureReason,
-    TopologyGatewayFailureV1,
     TopologyGatewaySuccessV1,
     decode_request,
     encode_response,
 )
+from .gateway_wire import (
+    _failure as _failure,
+)
+from .gateway_wire import (
+    _header_values as _header_values,
+)
+from .gateway_wire import (
+    _length as _length,
+)
+from .gateway_wire import (
+    _read_body as _read_body,
+)
+from .gateway_wire import (
+    _respond as _respond,
+)
+from .gateway_wire import (
+    _response_headers as _response_headers,
+)
+from .gateway_wire import (
+    _single_header as _single_header,
+)
+from .gateway_wire import (
+    _wire_valid as _wire_valid,
+)
+from .gateway_workers import GATEWAY_WORKERS
 
 _FAMILY_CAPS: Final = {
     TopologyQueryName.GENERATION_MANIFESTS: 128,
@@ -52,7 +73,9 @@ class TopologyGatewayRuntime:
 _runtime: TopologyGatewayRuntime | None = None
 
 
-def _get_runtime(settings: TopologyGatewaySettings | None = None) -> TopologyGatewayRuntime:
+def _get_runtime(
+    settings: TopologyGatewaySettings | None = None,
+) -> TopologyGatewayRuntime:
     global _runtime
     if settings is None:
         settings = load_topology_gateway_settings(environ)
@@ -62,6 +85,9 @@ def _get_runtime(settings: TopologyGatewaySettings | None = None) -> TopologyGat
             settings.query_username,
             settings.query_password.get_secret_value(),
             database=settings.memgraph_database,
+            max_transaction_retry_time=0.0,
+            connection_timeout=settings.timeout_ms / 1000.0,
+            connection_acquisition_timeout=settings.timeout_ms / 1000.0,
         )
         _runtime = TopologyGatewayRuntime(
             settings, driver, Neo4jProjectedTopologyQueryAdapter(driver)
@@ -69,90 +95,6 @@ def _get_runtime(settings: TopologyGatewaySettings | None = None) -> TopologyGat
     if _runtime.settings != settings:
         raise RuntimeError("topology gateway configuration drift")
     return _runtime
-
-
-def _header_values(scope: dict[str, Any], name: bytes) -> tuple[bytes, ...]:
-    return tuple(
-        value
-        for key, value in scope.get("headers", ())
-        if type(key) is bytes and type(value) is bytes and key.lower() == name
-    )
-
-
-def _single_header(scope: dict[str, Any], name: bytes) -> bytes | None:
-    values = _header_values(scope, name)
-    return values[0] if len(values) == 1 else None
-
-
-def _response_headers(body: bytes) -> list[tuple[bytes, bytes]]:
-    return [
-        (b"content-type", b"application/json"),
-        (b"content-length", str(len(body)).encode()),
-        (b"x-topology-schema-version", SCHEMA_VERSION.encode()),
-        (b"x-topology-schema-checksum", SCHEMA_CHECKSUM.encode()),
-    ]
-
-
-async def _respond(
-    send: Callable[..., Awaitable[None]], status: int, body: bytes
-) -> None:
-    await send(
-        {
-            "type": "http.response.start",
-            "status": status,
-            "headers": _response_headers(body),
-        }
-    )
-    await send({"type": "http.response.body", "body": body})
-
-
-async def _failure(
-    send: Callable[..., Awaitable[None]], reason: GatewayFailureReason
-) -> None:
-    value = TopologyGatewayFailureV1(reason)
-    await _respond(send, value.status, encode_response(value))
-
-
-async def _read_body(
-    receive: Callable[..., Awaitable[dict[str, Any]]], expected: int
-) -> bytes | None:
-    chunks: list[bytes] = []
-    size = 0
-    while True:
-        message = await receive()
-        if message.get("type") != "http.request":
-            return None
-        chunk = message.get("body", b"")
-        if type(chunk) is not bytes:
-            return None
-        size += len(chunk)
-        if size > expected:
-            return None
-        chunks.append(chunk)
-        if not message.get("more_body", False):
-            body = b"".join(chunks)
-            return body if len(body) == expected else None
-
-
-def _wire_valid(scope: dict[str, Any]) -> bool:
-    return (
-        _single_header(scope, b"content-type") == b"application/json"
-        and _single_header(scope, b"x-topology-schema-version")
-        == SCHEMA_VERSION.encode()
-        and _single_header(scope, b"x-topology-schema-checksum")
-        == SCHEMA_CHECKSUM.encode()
-        and not _header_values(scope, b"transfer-encoding")
-    )
-
-
-def _length(scope: dict[str, Any], maximum: int) -> int | None:
-    raw = _single_header(scope, b"content-length")
-    if raw is None or not raw.isascii():
-        return None
-    text = raw.decode("ascii")
-    if not text.isdecimal() or (len(text) > 1 and text[0] == "0"):
-        return None
-    return maximum + 1 if len(text) > len(str(maximum)) else int(text)
 
 
 def _mapped_reason(error: TopologyLoadError) -> GatewayFailureReason:
@@ -203,43 +145,77 @@ async def readyz(scope, receive, send) -> None:
     await _respond(send, 200, _OK)
 
 
-async def topology_read(scope, receive, send) -> None:
+async def _validate_ingress(
+    scope,
+    receive,
+    send,
+    *,
+    decoder,
+    version,
+    checksum,
+    exceeds_cap=None,
+):
+    """Validate in fixed precedence before either route may access its runtime."""
+    respond = partial(_respond, send, version=version, checksum=checksum)
+    failure = partial(_failure, send, version=version, checksum=checksum)
     try:
         settings = load_topology_gateway_settings(environ)
     except Exception:
-        await _failure(send, GatewayFailureReason.UNAVAILABLE)
+        await failure(GatewayFailureReason.UNAVAILABLE)
         return
     expected = b"Bearer " + settings.bearer_token.get_secret_value().encode("ascii")
     authorization = _single_header(scope, b"authorization") or b""
     if not compare_digest(authorization, expected):
-        await _failure(send, GatewayFailureReason.AUTHENTICATION)
+        await failure(GatewayFailureReason.AUTHENTICATION)
         return
     length = _length(scope, settings.max_request_bytes)
     if length is not None and length > settings.max_request_bytes:
-        await _respond(send, 413, _OVERSIZED)
+        await respond(413, _OVERSIZED)
         return
-    if length is None or not _wire_valid(scope):
-        await _respond(send, 400, _MALFORMED)
+    if length is None or not _wire_valid(scope, version=version, checksum=checksum):
+        await respond(400, _MALFORMED)
         return
     body = await _read_body(receive, length)
     try:
-        request = decode_request(body) if body is not None else None
+        request = decoder(body) if body is not None else None
     except ValueError:
         request = None
     if request is None:
-        await _respond(send, 400, _MALFORMED)
+        await respond(400, _MALFORMED)
         return
-    if request.max_records > _FAMILY_CAPS[request.query]:
-        await _failure(send, GatewayFailureReason.RESULT_CAP)
+    if exceeds_cap is not None and exceeds_cap(request):
+        await failure(GatewayFailureReason.RESULT_CAP)
         return
     deadline = min(request.deadline, monotonic() + settings.timeout_ms / 1000.0)
     if deadline <= monotonic():
-        await _failure(send, GatewayFailureReason.DEADLINE)
+        await failure(GatewayFailureReason.DEADLINE)
         return
+    return settings, request, deadline
+
+
+def _family_cap_exceeded(request):
+    return request.max_records > _FAMILY_CAPS[request.query]
+
+
+async def topology_read(scope, receive, send) -> None:
+    validated = await _validate_ingress(
+        scope,
+        receive,
+        send,
+        decoder=decode_request,
+        version=SCHEMA_VERSION,
+        checksum=SCHEMA_CHECKSUM,
+        exceeds_cap=_family_cap_exceeded,
+    )
+    if validated is None:
+        return
+    settings, request, deadline = validated
     try:
         runtime = _get_runtime(settings)
         rows = await GATEWAY_WORKERS.run(
-            runtime.adapter.execute_read, expires=deadline, clock=monotonic,
+            runtime.adapter.execute_read,
+            expires=deadline,
+            clock=monotonic,
             query=request.query,
             parameters=request.parameters,
             deadline=deadline,
@@ -283,6 +259,30 @@ async def app(scope, receive, send) -> None:
         await readyz(scope, receive, send)
     elif route == ("POST", "/v1/topology/read"):
         await topology_read(scope, receive, send)
+    elif route == ("POST", "/v2/topology/snapshot"):
+        from .gateway_snapshot_service import topology_snapshot
+
+        await topology_snapshot(scope, receive, send)
+    elif route == ("POST", "/v2/topology/frontier"):
+        from .frontier_gateway_service_v2 import topology_frontier
+
+        await topology_frontier(scope, receive, send)
+    elif route == ("POST", "/v2/topology/frontier/batch"):
+        from .frontier_gateway_service_v2 import topology_frontier
+
+        await topology_frontier(scope, receive, send, batch=True)
+    elif route == ("POST", "/v2/topology/frontier/batch-binary"):
+        from .frontier_gateway_service_v2 import topology_frontier
+
+        await topology_frontier(scope, receive, send, binary=True)
+    elif route == ("POST", "/v2/topology/frontier/window"):
+        from .frontier_gateway_service_v2 import topology_frontier
+
+        await topology_frontier(scope, receive, send, window=True)
+    elif route == ("POST", "/v3/topology/frontier/scope-window"):
+        from .frontier_gateway_service_v2 import topology_frontier
+
+        await topology_frontier(scope, receive, send, complete_scope=True)
     else:
         await _respond(send, 404, b'{"reason":"not_found"}')
 

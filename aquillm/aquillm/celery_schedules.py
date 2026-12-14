@@ -23,10 +23,14 @@ def knowledge_graph_maintenance_schedule(
         "knowledge-graph-projection-reconcile": {
             "task": (
                 "apps.knowledge_graph.projection.tasks."
-                "reconcile_knowledge_graph_projections"
+                "scheduled_reconcile_knowledge_graph_projections"
             ),
             "schedule": interval_seconds,
-            "options": {"queue": projection_queue},
+            "options": {
+                "queue": projection_queue + "-maintenance",
+                "priority": 9,
+                "expires": interval_seconds,
+            },
         },
     }
     if pruning_enabled is True:
@@ -49,14 +53,33 @@ def application_maintenance_schedule(*, enabled: bool) -> dict[str, dict[str, ob
     if enabled is not True:
         return {}
     return {
+        "ingestion-output-recovery": {
+            "task": "apps.ingestion.tasks.output_recovery.recover_ingestion_outputs",
+            "schedule": 60,
+            "kwargs": {"limit": 25},
+            "options": {"queue": "celery"},
+        },
         "document-chunk-publication-recovery": {
             "task": "apps.documents.tasks.chunk_recovery.recover_chunk_publications",
             "schedule": 60,
             "kwargs": {"limit": 25},
             "options": {"queue": "celery"},
         },
+        "document-embedding-recovery": {
+            "task": "apps.documents.tasks.embedding_recovery.recover_embedding_generations",
+            "schedule": 60,
+            # Small batches: recovery must not recreate the burst that let leases lapse.
+            "kwargs": {"limit": 3},
+            "options": {"queue": "celery"},
+        },
         "conversation-memory-recovery": {
             "task": "aquillm.tasks.recover_conversation_memory_jobs",
+            "schedule": 60,
+            "kwargs": {"limit": 25},
+            "options": {"queue": "celery"},
+        },
+        "profile-memory-reconciliation-recovery": {
+            "task": "aquillm.tasks.recover_profile_memory_reconciliation_jobs",
             "schedule": 60,
             "kwargs": {"limit": 25},
             "options": {"queue": "celery"},

@@ -3,6 +3,9 @@
 from types import SimpleNamespace
 
 import pytest
+from apps.chat.tests.persisted_direct_test_support import (
+    persisted_direct_case, close_direct_worker as close_direct_worker,
+)
 
 from apps.chat.services import rag_pipeline
 from apps.chat.services.rag_intent import classify_chat_message
@@ -20,6 +23,9 @@ from lib.llm.types.messages import AssistantMessage, ToolMessage, UserMessage
     [
         "Why do the photometric filter and redshift both use z?",
         "Can you figure out why this happens?",
+        "Compare deposits in both reports. How many accounts opened, how many closed, "
+        "and what periods do those two figures cover?",
+        "Compare the sales figures from both reports.",
         "Show me the reasoning behind this result.",
         "Explain how GraphRAG retrieves documents.",
         "Explain the graph algorithm in the paper.",
@@ -39,6 +45,8 @@ def test_text_questions_do_not_enable_visual_retrieval(question):
     [
         "Show me Figure 2 with a caption.",
         "What does Figure 2 show?",
+        "Compare the two figures and explain how many points appear in each plot.",
+        "How many data points are shown in those two figures?",
         "Display the calibration plot from the paper.",
         "Can you display it in chat?",
         "What does the redshift distribution look like?",
@@ -53,7 +61,7 @@ def test_text_questions_do_not_enable_visual_retrieval(question):
 )
 @pytest.mark.asyncio
 async def test_visual_questions_allow_model_to_select_image_tools(
-    question, monkeypatch
+    question, monkeypatch, close_direct_worker
 ):
     monkeypatch.setenv("RAG_DIRECT_ENABLED", "1")
     calls = []
@@ -68,8 +76,9 @@ async def test_visual_questions_allow_model_to_select_image_tools(
     monkeypatch.setattr(rag_pipeline, "_run_vector_search", search)
     monkeypatch.setattr(rag_pipeline, "synthesize_from_evidence", synthesize)
     convo = Conversation(system="sys", messages=[UserMessage(content=question)])
+    case = await persisted_direct_case([], collection_labels=(1,))
     consumer = SimpleNamespace(
-        convo=convo, user=None, col_ref=SimpleNamespace(collections=[1])
+        convo=convo, user=case.user, col_ref=SimpleNamespace(collections=case.collections((1,)))
     )
     assert classify_chat_message(question, selected_collection_ids=[1]).wants_figures
     assert await run_direct_rag_turn(consumer, object(), convo) == "skipped"
@@ -138,7 +147,7 @@ def test_explicit_visual_followup_can_use_immediately_previous_turn_only():
 )
 @pytest.mark.asyncio
 async def test_retry_of_selected_visual_keeps_deliberate_tool_selection(
-    monkeypatch,
+    monkeypatch, close_direct_worker,
     earlier_question,
 ):
     monkeypatch.setenv("RAG_DIRECT_ENABLED", "1")
@@ -164,8 +173,9 @@ async def test_retry_of_selected_visual_keeps_deliberate_tool_selection(
             UserMessage(content="try again"),
         ],
     )
+    case = await persisted_direct_case([], collection_labels=(1,))
     consumer = SimpleNamespace(
-        convo=convo, user=None, col_ref=SimpleNamespace(collections=[1])
+        convo=convo, user=case.user, col_ref=SimpleNamespace(collections=case.collections((1,)))
     )
     monkeypatch.setattr(
         rag_pipeline,

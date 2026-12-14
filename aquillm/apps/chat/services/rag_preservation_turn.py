@@ -12,11 +12,7 @@ from apps.chat.services.rag_config import (
     direct_rag_top_k,
     rag_preservation_config,
 )
-from apps.chat.services.rag_coverage import recheck_support
-from apps.chat.services.rag_pipeline_messages import (
-    _append_retrieval_messages,
-    _latest_user_message,
-)
+from apps.chat.services.rag_pipeline_messages import _latest_user_message
 from apps.chat.services.rag_selection_coordinator import (
     prepare_selection_turn,
     revalidate_selection_turn,
@@ -29,7 +25,6 @@ from apps.chat.services.rag_source_continuity_turn import (
     continuity_candidates,
     requires_clarification,
 )
-from apps.chat.services.rag_source_synthesis import LIMITED_MESSAGE
 from apps.chat.services.rag_synthesis import synthesize_from_evidence
 from apps.documents.services.source_loading import current_source_runtime
 from lib.llm.providers.request_observability import (
@@ -43,6 +38,7 @@ from lib.llm.turn_context import (
 )
 from lib.llm.types.messages import AssistantMessage
 
+from .rag_answer_publication import limited_rag_result
 from .rag_normal_handoff import normal_source_handoff as normal_source_handoff
 
 
@@ -65,17 +61,13 @@ async def finish_preservation(
 ):
     runtime = current_source_runtime()
     if runtime is None:
-        return convo + [
-            AssistantMessage(content=LIMITED_MESSAGE, stop_reason="end_turn")
-        ]
+        return await limited_rag_result(convo, stream_func=stream_func)
     config = rag_preservation_config()
     started = perf_counter()
     budget = runtime.budget
     if not runtime.observation.get("question_charged"):
         if question and not budget.reserve_text(len(question), kind="materialized"):
-            return convo + [
-                AssistantMessage(content=LIMITED_MESSAGE, stop_reason="end_turn")
-            ]
+            return await limited_rag_result(convo, stream_func=stream_func)
         runtime.observation["question_charged"] = True
     allowed = {
         str(v) for v in getattr(runtime.authorization, "selected_document_ids", ())
@@ -94,6 +86,18 @@ async def finish_preservation(
             vector_runner=vector_runner,
         )
 
+    from .retrieval_query_runtime import prepare_query_proposals, query_proposals_enabled
+
+    proposal_anchors = anchors
+    if proposal_anchors is None and query_proposals_enabled():
+        proposal_anchors = resolve_source_anchors(question, convo)
+    proposals = await prepare_query_proposals(
+        question,
+        llm=llm,
+        runtime=runtime,
+        anchors=proposal_anchors,
+        initial_acquired=initial_acquired,
+    )
     acquired = await acquire_evidence(
         question,
         budget=budget,
@@ -101,6 +105,7 @@ async def finish_preservation(
         execute=execute,
         evidence_views=source_views,
         anchors=anchors,
+        query_proposals=proposals,
         allowed_documents=allowed,
         initial_results=initial_results,
         initial_acquired=initial_acquired,
@@ -109,54 +114,72 @@ async def finish_preservation(
         else iterative,
     )
     runtime.observation["acquisition"] = acquired
+    if hasattr(runtime, "_query_admission_attempt"):
+        from .retrieval_query_binding import original_binding
+        from .retrieval_query_runtime import _database_call, validate_bound
+        try:
+            await bounded_retrieval(_database_call(validate_bound, original_binding(runtime)), budget)
+        except Exception:
+            return await limited_rag_result(convo, stream_func=stream_func)
     retrieved = perf_counter()
     if not acquired.results:
-        return convo + [
-            AssistantMessage(content=notice or LIMITED_MESSAGE, stop_reason="end_turn")
-        ]
+        return await limited_rag_result(convo, stream_func=stream_func)
     from apps.chat.services.tool_wiring.source_documents import (
         prepare_source_tool_handoff,
     )
 
-    _, packet, raw = await bounded_retrieval(
-        prepare_source_tool_handoff(
-            consumer,
-            llm,
-            convo,
-            acquired.results,
-            question=question,
-            top_k=direct_rag_top_k(),
-            prepare_fn=prepare_fn or prepare_selection_turn,
-            revalidate_fn=revalidate_fn or revalidate_selection_turn,
-        ),
-        budget,
+    from .rag_selection_hints import (
+        bind_selection_hints, clear_selection_hints, support_hints_enabled,
     )
-    assessment = recheck_support(acquired.assessment, packet.source_evidence)
-    packet.coverage_assessment = assessment
-    packet.auxiliary_handoff = auxiliary_handoff
-    selected = perf_counter()
-    if (
-        notice
-        or assessment.unresolved_aspects
-        or acquired.stop_reason
-        in {"partial_unknown", "completion_reserve", "action_limit", "no_progress"}
-    ):
-        packet.retrieval_status = "partial" if packet.chunks else "context_limited"
-        packet.diagnostic_message = (
-            str(notice)
-            if notice
-            else (
-                "Coverage is partial or unassessed. Answer supported "
-                "portions at the requested depth and state any missing "
-                "requested aspects; missing evidence is not proof of "
-                "absence."
-            )
+    from .rag_planner_leads import evidence_leads_enabled
+    from .rag_recovery_request import (
+        decorate_preservation_packet, preservation_conversation, recovery_request,
+    )
+    from .rag_config import synthesis_max_tokens
+    from .rag_followup_ranking import completed_followup
+
+    answer_request = recovery_request(convo, question, llm, max_tokens=synthesis_max_tokens(),
+        stage="direct_synthesis", assessment=acquired.assessment, stop_reason=acquired.stop_reason,
+        notice=notice, auxiliary=auxiliary_handoff, initial_acquired=initial_acquired)
+
+    followup_query = completed_followup(acquired.attempts, question)
+    hints = None
+    if support_hints_enabled() or (acquired.assessment.leads and evidence_leads_enabled()):
+        hints = bind_selection_hints(
+            runtime, question, acquired.assessment, results=acquired.results,
         )
-    working = (
-        convo
-        if initial_acquired and convo.messages and convo[-1].role == "tool"
-        else _append_retrieval_messages(convo, question, raw, direct_rag_top_k())
+    try:
+        _, packet, raw = await bounded_retrieval(
+            prepare_source_tool_handoff(
+                consumer,
+                llm,
+                convo,
+                acquired.results,
+                question=question,
+                top_k=direct_rag_top_k(),
+                prepare_fn=prepare_fn or prepare_selection_turn,
+                revalidate_fn=revalidate_fn or revalidate_selection_turn,
+                **({"followup_query": followup_query} if followup_query else {}),
+                **({"recovery_request": answer_request} if answer_request is not None else {}),
+            ),
+            budget,
+        )
+    finally:
+        clear_selection_hints(runtime, hints)
+    decorate_preservation_packet(packet, assessment=acquired.assessment,
+        stop_reason=acquired.stop_reason, notice=notice, auxiliary=auxiliary_handoff)
+    from apps.documents.services.representation_requested_selection import (
+        requested_selection, requested_selection_unchanged,
     )
+    selected_collections = requested_selection(runtime, consumer)
+    packet._publication_scope_check = lambda: requested_selection_unchanged(
+        runtime, consumer, selected_collections
+    )
+    selected = perf_counter()
+    working = (answer_request.conversation_for(raw, direct_rag_top_k()) if answer_request is not None else
+        preservation_conversation(convo, question, raw, direct_rag_top_k(), initial_acquired=initial_acquired))
+    if answer_request is not None:
+        answer_request.check()
     with (
         observability_scope(new_correlation_id(), "direct_synthesis"),
         suppress_evidence_handoff(),
@@ -166,20 +189,7 @@ async def finish_preservation(
                 llm, working, packet, stream_func=stream_func
             )
         except Exception:
-            from apps.chat.services.rag_synthesis import _extractive_summary
-
-            frozen = runtime.observation.get("delivered_packet")
-            if frozen is None or budget._synthesis is None:
-                raise
-            check_turn_active()
-            result = working + [
-                AssistantMessage(
-                    content="Answer synthesis was unavailable. "
-                    "Available authorized excerpts follow:\n\n"
-                    + _extractive_summary(frozen),
-                    stop_reason="end_turn",
-                )
-            ]
+            result = await limited_rag_result(working, stream_func=stream_func)
     check_turn_active()
     from apps.chat.services.rag_metrics import log_preservation_turn
 
@@ -235,9 +245,7 @@ async def run_preservation_rag(
             synthesis_fn=synthesis_fn,
         )
     except Exception:
-        result = convo + [
-            AssistantMessage(content=LIMITED_MESSAGE, stop_reason="end_turn")
-        ]
+        result = await limited_rag_result(convo, stream_func=stream_func)
     check_turn_active()
     consumer.convo = result
     return "handled"

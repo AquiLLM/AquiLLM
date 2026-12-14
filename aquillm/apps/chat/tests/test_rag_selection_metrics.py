@@ -2,6 +2,8 @@
 
 from types import SimpleNamespace
 
+import pytest
+
 from apps.chat.services import rag_metrics, rag_selection_coordinator
 from apps.chat.services.rag_config import (
     EvidenceSelectionConfig,
@@ -53,7 +55,8 @@ def test_invalid_config_emits_only_fixed_closed_diagnostic(monkeypatch):
     assert "selection_config_error" not in rejected
 
 
-def test_shadow_proposal_is_separate_from_served_counts(monkeypatch):
+@pytest.mark.parametrize("score_status", ["rank_fallback", "partial_model_ranked"])
+def test_shadow_proposal_is_separate_from_served_counts(monkeypatch, score_status):
     candidate = SelectionCandidate(
         7,
         "private-document-id",
@@ -66,9 +69,9 @@ def test_shadow_proposal_is_separate_from_served_counts(monkeypatch):
     )
     profile = SelectionProfile("breadth", 0.8, 0.15, "adaptive-evidence-v1-minmax-1e-9")
     turn = rag_selection_coordinator.SelectionTurn(
-        EvidenceSelection((candidate,), 4, profile, "rank_fallback"),
+        EvidenceSelection((candidate,), 4, profile, score_status),
         object(),
-        PreparedSelection((candidate,), "rank_fallback", 0, 0, 0, None),
+        PreparedSelection((candidate,), score_status, 0, 0, 0, None),
         1.0,
         3,
     )
@@ -95,7 +98,7 @@ def test_shadow_proposal_is_separate_from_served_counts(monkeypatch):
         fields["proposed_estimated_tokens"],
         fields["proposed_profile_name"],
         fields["proposed_score_status"],
-    ) == (1, 1, 4, "breadth", "rank_fallback")
+    ) == (1, 1, 4, "breadth", score_status)
     assert "private-document-id" not in repr(fields)
     assert "private passage" not in repr(fields)
     rejected = _emit(
@@ -160,3 +163,27 @@ def test_selection_metrics_are_closed_and_bounded(monkeypatch):
     assert "candidate_count" not in fields
     assert "profile_version" not in fields
     assert "fixed_fallback_reason" not in fields
+
+
+def test_optional_recovery_metrics_distinguish_acquired_and_retained_counts(monkeypatch):
+    from apps.chat.services.rag_selection_types import OmittedRecoverySource
+
+    candidate = SelectionCandidate(7, "private-document", 1, "private evidence", .8, 1, "private-hash", {})
+    profile = SelectionProfile("balanced", .9, .1, "adaptive-evidence-v1-minmax-1e-9")
+    prepared = PreparedSelection((candidate,), "partial_model_ranked", 0, 1, 0,
+        "optional_recovery_pruned", acquired_count=2,
+        omitted_optional=(OmittedRecoverySource(8, "private-document", 2, "private-other-hash", "optional_text_limit"),))
+    turn = rag_selection_coordinator.SelectionTurn(
+        EvidenceSelection((candidate,), 4, profile, "partial_model_ranked"), object(), prepared, 1, 1)
+    fields = _emit(monkeypatch, **rag_selection_coordinator.selection_metric_fields(
+        EvidenceSelectionConfig(mode="adaptive"), turn, SimpleNamespace(chunks=[{"doc_id":"selected"}], total_tokens=4)))
+    assert fields["candidate_count"] == 1
+    assert fields["acquired_count"] == 2 and fields["omitted_optional_count"] == 1
+    assert fields["fixed_fallback_reason"] == "optional_recovery_pruned"
+    assert fields["proposed_score_status"] == "partial_model_ranked"
+    assert "private" not in repr(fields)
+
+
+def test_optional_recovery_metric_counts_are_fixed_bounded_numbers(monkeypatch):
+    fields = _emit(monkeypatch, acquired_count=46, omitted_optional_count="private-document")
+    assert "acquired_count" not in fields and "omitted_optional_count" not in fields

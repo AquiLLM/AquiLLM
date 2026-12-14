@@ -2,6 +2,12 @@
 import re
 
 from . import image_context as imgctx
+from .fallback_heuristics import looks_cut_off
+
+
+def is_truncated_draft(stop_reason: str | None, text: str) -> bool:
+    """Token limits can also fall immediately after a complete cited answer."""
+    return str(stop_reason or "").strip().lower() in {"length", "max_tokens"} and looks_cut_off(text)
 
 
 def _continuation_separator(partial_text: str, continuation_text: str) -> str:

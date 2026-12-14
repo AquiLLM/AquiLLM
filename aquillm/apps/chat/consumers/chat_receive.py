@@ -198,15 +198,17 @@ async def handle_chat_receive(consumer: Any, text_data: str) -> None:
         consumer.skill_overrides = saved_overrides
         return saved_overrides
 
-    async def update_selected_collections(data: dict) -> None:
-        selected_collections = _validated_collection_ids(data.get("collections", []))
-        overrides = (
-            await database_sync_to_async(validate_skill_overrides)(
-                consumer.user, data["skill_overrides"]
-            )
-            if "skill_overrides" in data
-            else None
+    async def _validated_context(data: dict) -> tuple[list[Any], dict[str, bool] | None]:
+        selected = _validated_collection_ids(data.get("collections", []))
+        if "skill_overrides" not in data:
+            return selected, None
+        overrides = await database_sync_to_async(validate_skill_overrides)(
+            consumer.user, data["skill_overrides"]
         )
+        return selected, overrides
+
+    async def update_selected_collections(data: dict) -> None:
+        selected_collections, overrides = await _validated_context(data)
         request_id = data.get("request_id")
         if "request_id" in data and (
             not isinstance(request_id, str) or not request_id or len(request_id) > 128
@@ -230,14 +232,7 @@ async def handle_chat_receive(consumer: Any, text_data: str) -> None:
 
         assert consumer.convo is not None
 
-        selected_collections = _validated_collection_ids(data.get("collections", []))
-        overrides = (
-            await database_sync_to_async(validate_skill_overrides)(
-                consumer.user, data["skill_overrides"]
-            )
-            if "skill_overrides" in data
-            else None
-        )
+        selected_collections, overrides = await _validated_context(data)
         message = UserMessage.model_validate(data["message"])
         consumer.convo += message
         files: list[ConversationFile] = []

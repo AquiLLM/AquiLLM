@@ -78,7 +78,7 @@ def prepare_source_windows(
     """Count complete pairs first; retain every source code point in exact slices.
 
     ``pair_counter`` must count the *complete model template* or return None.
-    The byte-based fallback is deliberately an estimate, never a verification.
+    Unknown pair counts stop preparation without inferring fitted windows.
     Every actual counter invocation is charged; memoized repeated slices are free.
     """
     if not isinstance(source, SourceEvidence) or not isinstance(query, str):
@@ -118,7 +118,7 @@ def prepare_source_windows(
         check_preparation_open()
         if value is None:
             unknown = True
-            value = len(query.encode("utf-8")) + len(text.encode("utf-8")) + 256
+            raise PreparationStopped("pair_counter_unknown")
         if type(value) is not int or value < 0:
             raise ValueError("invalid complete pair count")
         memo[text] = value
@@ -185,6 +185,13 @@ def prepare_source_windows(
             check_preparation_open()
             if len(windows) >= 135:
                 return finish("partial", "window_limit")
+            # A short remainder often fits as a whole. Verify the exact pair
+            # once before searching its prefixes. The previous window bounds
+            # this probe even when the source has a very long tail.
+            if windows and len(source.text) - start <= len(windows[-1].text):
+                if counted(source.text[start:]) <= pair_limit:
+                    add(start, len(source.text))
+                    break
             low, high = start, len(source.text)
             while low < high:
                 mid = (low + high + 1) // 2
@@ -218,4 +225,7 @@ def prepare_source_windows(
             start = end - low
         return finish("unknown" if unknown else "complete")
     except PreparationStopped as stopped:
+        if unknown:
+            windows.clear()
+            return finish("unknown", str(stopped))
         return finish("partial", str(stopped))

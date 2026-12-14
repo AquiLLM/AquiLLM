@@ -13,96 +13,43 @@ from ..types.response import LLMResponse
 from ..types.tools import ToolChoice, dump_tool_choice
 from . import fallback_heuristics as fb
 from . import final_stream, visibility
-from . import image_context as imgctx
 from . import rag_citations as citations
 from .complete_turn_continuation import (
+    is_truncated_draft,
     _continuation_separator as _continuation_separator,
-)
-from .complete_turn_continuation import (
     _largest_common_prefix as _largest_common_prefix,
-)
-from .complete_turn_continuation import (
     _largest_suffix_prefix_overlap as _largest_suffix_prefix_overlap,
-)
-from .complete_turn_continuation import (
     _repair_continuation_seam as _repair_continuation_seam,
-)
-from .complete_turn_continuation import (
     _suffix_prefix_overlap_threshold as _suffix_prefix_overlap_threshold,
-)
-from .complete_turn_continuation import (
     _trim_duplicate_continuation_prefix as _trim_duplicate_continuation_prefix,
 )
 from .complete_turn_policy import (
     DIRECT_SYNTHESIS_GROUNDING as DIRECT_SYNTHESIS_GROUNDING,
-)
-from .complete_turn_policy import (
     _auto_tool_followup_direct_retry_enabled,
-)
-from .complete_turn_policy import (
     _compact_summary_fallback_enabled as _compact_summary_fallback_enabled,
-)
-from .complete_turn_policy import (
     _conversation_used_whole_document as _conversation_used_whole_document,
-)
-from .complete_turn_policy import (
     _direct_answer_retry_max_tokens as _direct_answer_retry_max_tokens,
-)
-from .complete_turn_policy import (
     _env_int as _env_int,
-)
-from .complete_turn_policy import (
     _env_optional_cap as _env_optional_cap,
-)
-from .complete_turn_policy import (
     _extractive_evidence_ui_enabled as _extractive_evidence_ui_enabled,
-)
-from .complete_turn_policy import (
     _general_answer_max_tokens as _general_answer_max_tokens,
-)
-from .complete_turn_policy import (
     _post_tool_evidence_retry_enabled as _post_tool_evidence_retry_enabled,
-)
-from .complete_turn_policy import (
     _post_tool_global_max as _post_tool_global_max,
-)
-from .complete_turn_policy import (
     _post_tool_output_ceiling as _post_tool_output_ceiling,
-)
-from .complete_turn_policy import (
     _post_tool_synthesis_retry_count as _post_tool_synthesis_retry_count,
-)
-from .complete_turn_policy import (
     _resolve_continuation_max_tokens as _resolve_continuation_max_tokens,
-)
-from .complete_turn_policy import (
     _resolve_post_tool_max_tokens as _resolve_post_tool_max_tokens,
-)
-from .complete_turn_policy import (
     _resolve_tool_step_max_tokens as _resolve_tool_step_max_tokens,
-)
-from .complete_turn_policy import (
     _tool_call_retry_max_tokens as _tool_call_retry_max_tokens,
 )
 from .complete_turn_sources import (
     _append_citation_sources_if_missing as _append_citation_sources_if_missing,
-)
-from .complete_turn_sources import (
     _build_sources_block as _build_sources_block,
-)
-from .complete_turn_sources import (
     _collect_source_refs_from_tool_message as _collect_source_refs_from_tool_message,
-)
-from .complete_turn_sources import (
     _doc_ref as _doc_ref,
-)
-from .complete_turn_sources import (
     _latest_user_requested_image as _latest_user_requested_image,
-)
-from .complete_turn_sources import (
     _select_source_refs_for_response as _select_source_refs_for_response,
 )
-from .image_policy import CONDITIONAL_IMAGE_INSTRUCTION
 from .request_observability import (
     current_correlation_id,
     current_stage,
@@ -113,14 +60,6 @@ from .retrieval_status import (
     document_retrieval_notice,
 )
 from .summary import generate_compact_tool_summary
-
-try:
-    from aquillm.settings import DEBUG
-except ImportError:
-    DEBUG = False
-
-if DEBUG:
-    from pprint import pp
 
 
 _DOC_IMAGE_URL_RE = re.compile(r"/aquillm/document_image/([^/]+)/")
@@ -212,7 +151,9 @@ def _post_tool_synthesis_unsatisfied(text: str | None) -> bool:
     return not visibility.is_displayable_answer_text(visible)
 
 
-def _build_synthesis_retry_prompt(conversation: Conversation, attempt: int) -> str:
+def _build_synthesis_retry_prompt(
+    conversation: Conversation, attempt: int, *, grounded_document: bool = False
+) -> str:
     from .synthesis_retry_prompt import build_synthesis_retry_prompt
 
     user_turn = _latest_user_turn(conversation)
@@ -222,6 +163,7 @@ def _build_synthesis_retry_prompt(conversation: Conversation, attempt: int) -> s
         current_stage(),
         _latest_user_requested_image(conversation),
         _post_tool_evidence_retry_enabled(),
+        grounded_document=grounded_document,
     )
 
 
@@ -238,8 +180,11 @@ async def _run_post_tool_synthesis_attempt(
     stream_message_uuid: str,
     attempt: int,
     allow_tools: bool,
+    grounded_document: bool,
 ) -> LLMResponse:
-    prompt = _build_synthesis_retry_prompt(conversation, attempt)
+    prompt = _build_synthesis_retry_prompt(
+        conversation, attempt, grounded_document=grounded_document
+    )
     retry_messages = message_dicts + [{"role": "user", "content": prompt}]
     retry_pydantic_messages = messages_for_bot + [UserMessage(content=prompt)]
     retry_args: dict[str, Any] = llm.base_args | {
@@ -380,6 +325,7 @@ async def _retry_post_tool_synthesis(
     stream_callback: Callable[[dict], Awaitable[Any]] | None,
     stream_message_uuid: str,
     initial_response: LLMResponse,
+    grounded_document: bool = False,
 ) -> LLMResponse:
     """
     Re-run full-context synthesis until satisfied or retries exhausted.
@@ -395,6 +341,7 @@ async def _retry_post_tool_synthesis(
             _post_tool_evidence_retry_enabled()
             and attempt == retry_count - 1
             and not chunk_evidence
+            and not grounded_document
         )
         response = await _run_post_tool_synthesis_attempt(
             llm,
@@ -408,6 +355,7 @@ async def _retry_post_tool_synthesis(
             stream_message_uuid=stream_message_uuid,
             attempt=attempt,
             allow_tools=allow_tools,
+            grounded_document=grounded_document,
         )
         if response.tool_call:
             return response
@@ -423,17 +371,6 @@ async def _last_resort_evidence_answer(
     stream_message_uuid: str | None = None,
 ) -> str | None:
     """Optional fallbacks; default is synthesis-only (no chunk dumps in the UI)."""
-    if _extractive_evidence_ui_enabled():
-        if fb.extractive_fallback_enabled():
-            synthesized = fb.synthesize_from_recent_tool_results(conversation)
-            if synthesized:
-                return synthesized
-        doc_extract = citations.synthesize_doc_level_extract_from_results(conversation)
-        if doc_extract:
-            return doc_extract
-        cited_extract = citations.synthesize_cited_extract_from_results(conversation)
-        if cited_extract:
-            return cited_extract
     if _compact_summary_fallback_enabled():
         return await generate_compact_tool_summary(
             llm,
@@ -454,7 +391,6 @@ async def complete_conversation_turn(
     """Complete one assistant turn: tools, LLM call, retries, and fallbacks."""
     if len(conversation) < 1:
         return conversation, "unchanged"
-    system_prompt = conversation.system
     messages_for_bot = [
         message
         for message in conversation
@@ -478,53 +414,28 @@ async def complete_conversation_turn(
     is_post_tool_result_turn = (
         isinstance(last_message, ToolMessage) and last_message.for_whom == "assistant"
     )
-    citation_allowlist: set[str] = set()
-    source_allowlist: set[str] = set()
-    enforce_citations = False
-    response_from_compact_summary = False
-    request_system_prompt = system_prompt
-    if is_post_tool_result_turn and citations.citation_enforcement_enabled():
-        citation_allowlist = citations.collect_allowed_chunk_citations(conversation)
-        if citation_allowlist:
-            enforce_citations = True
-            request_system_prompt = (
-                f"{system_prompt}\n\n"
-                f"{citations.build_citation_system_suffix(citation_allowlist)}"
-            )
-    if is_post_tool_result_turn:
-        if current_stage() == "direct_synthesis":
-            if DIRECT_SYNTHESIS_GROUNDING not in request_system_prompt:
-                request_system_prompt += f"\n\n{DIRECT_SYNTHESIS_GROUNDING}"
-            synthesis_instruction = (
-                "Final synthesis step: answer at the depth requested "
-                "with detail proportionate "
-                "to the selected evidence. Complete the supported answer"
-                " without "
-                "padding it. Do not emit status lines, tool markup, or "
-                "promises to "
-                "retrieve later."
-            )
-        else:
-            synthesis_instruction = (
-                "Final synthesis step: answer the user using retrieved "
-                "document content "
-                "already in this thread. Write a thorough, well-"
-                "structured user-facing "
-                "answer with enough detail to stand alone; finish every "
-                "section and do "
-                "not stop mid-sentence. Do not emit status lines, tool "
-                "markup, or promises "
-                "to retrieve later."
-            )
-        request_system_prompt = f"{request_system_prompt}\n\n{synthesis_instruction}"
-    if CONDITIONAL_IMAGE_INSTRUCTION not in request_system_prompt:
-        request_system_prompt += f"\n\n{CONDITIONAL_IMAGE_INSTRUCTION}"
-    source_allowlist = set(citation_allowlist)
-    if is_post_tool_result_turn and not source_allowlist:
-        source_allowlist = _collect_source_refs_from_tool_message(last_message)
-    defer_stream_until_final = (
-        callable(stream_func) and final_stream.final_answer_streaming_enabled()
+    from lib.llm.turn_context import current_turn, is_retrieval_tool
+
+    publication = getattr(current_turn(), "answer_publication", None)
+    current_source_refs = (
+        _collect_source_refs_from_tool_message(last_message)
+        if is_post_tool_result_turn
+        else set()
     )
+    rag_answer = is_post_tool_result_turn and (
+        is_retrieval_tool(last_message.tool_name)
+        or publication is not None
+        or bool(current_source_refs)
+    )
+    from .complete_turn_inputs import completion_prompt_inputs, initial_request_policy
+
+    request_system_prompt, citation_allowlist, source_allowlist, enforce_citations = (
+        completion_prompt_inputs(conversation, rag_answer=rag_answer,
+            post_tool=is_post_tool_result_turn, source_refs=current_source_refs)
+    )
+    # Any answer can introduce document markup, even with no document history.
+    # Classify the complete answer before releasing any of its provider tokens.
+    defer_stream_until_final = callable(stream_func)
     use_live_citation_stream = bool(
         source_allowlist
         and callable(stream_func)
@@ -556,19 +467,8 @@ async def complete_conversation_turn(
     post_tool_max_tokens, continuation_max_tokens, citation_retry_prior_max_chars = (
         turn_token_limits()
     )
-    observability_stage = current_stage()
-    request_max_tokens = max_tokens
-    tool_choice_type = (
-        str(getattr(last_message.tool_choice, "type", "") or "").strip().lower()
-    )
-    if isinstance(last_message, UserMessage) and last_message.tools:
-        request_max_tokens = _resolve_tool_step_max_tokens(max_tokens, tool_choice_type)
-    elif is_post_tool_result_turn and observability_stage != "direct_synthesis":
-        request_max_tokens = _resolve_post_tool_max_tokens(
-            conversation,
-            default_cap=post_tool_max_tokens,
-            global_max=_post_tool_global_max(max_tokens),
-        )
+    request_max_tokens, tool_choice_type, observability_stage = initial_request_policy(
+        conversation, max_tokens, stage=current_stage(), post_tool_cap=post_tool_max_tokens)
     if last_message.tools:
         tools = {
             "tools": [tool.llm_definition for tool in last_message.tools],
@@ -578,30 +478,15 @@ async def complete_conversation_turn(
         tools = {}
     stream_message_uuid = str(uuid.uuid4())
     observability_correlation_id = current_correlation_id() or new_correlation_id()
-    if observability_stage is None:
-        if isinstance(last_message, UserMessage) and last_message.tools:
-            observability_stage = "tool_selection"
-        elif is_post_tool_result_turn:
-            observability_stage = "post_tool_synthesis"
-        else:
-            observability_stage = "general_answer"
-    if observability_stage == "general_answer":
-        general_answer_cap = _general_answer_max_tokens()
-        if general_answer_cap > 0:
-            request_max_tokens = min(request_max_tokens, general_answer_cap)
     sdk_args = {
-        **(
-            llm.base_args
-            | tools
-            | {
-                "system": request_system_prompt,
-                "messages": message_dicts,
-                "messages_pydantic": messages_for_bot,
-                "max_tokens": request_max_tokens,
-                "stream_callback": provider_stream_func,
-                "stream_message_uuid": stream_message_uuid,
-            }
-        )
+        **llm.base_args,
+        **tools,
+        "system": request_system_prompt,
+        "messages": message_dicts,
+        "messages_pydantic": messages_for_bot,
+        "max_tokens": request_max_tokens,
+        "stream_callback": provider_stream_func,
+        "stream_message_uuid": stream_message_uuid,
     }
     supports_request_observability = bool(
         getattr(llm, "supports_request_observability", False)
@@ -612,7 +497,11 @@ async def complete_conversation_turn(
     if isinstance(last_message, UserMessage) and last_message.tools:
         sdk_args["thinking_budget"] = 0
 
-    response = await llm.get_message(**sdk_args)
+    if enforce_citations and is_post_tool_result_turn and conversation._comparison_plan is not None:
+        from .rag_comparison_dispatch import write_comparison
+        response = await write_comparison(llm, sdk_args, conversation._comparison_plan, publication)
+    else:
+        response = await llm.get_message(**sdk_args)
     is_required_tool_cutoff = (
         isinstance(last_message, UserMessage)
         and bool(last_message.tools)
@@ -716,6 +605,7 @@ async def complete_conversation_turn(
             stream_callback=provider_stream_func,
             stream_message_uuid=stream_message_uuid,
             initial_response=response,
+            grounded_document=rag_answer,
         )
 
     allowed_tool_names = {tool.name for tool in (last_message.tools or [])}
@@ -819,19 +709,11 @@ async def complete_conversation_turn(
             stream_callback=provider_stream_func,
             stream_message_uuid=stream_message_uuid,
         )
-        if recovered and _compact_summary_fallback_enabled():
-            response_from_compact_summary = True
         response_text = recovered or visibility.clean_response_failure_text(
             after_tool_result=is_post_tool_result_turn
         )
 
-    stop_reason_normalized = str(response.stop_reason or "").strip().lower()
-    if (
-        (not response_tool_call)
-        and response_text.strip()
-        and stop_reason_normalized in {"length", "max_tokens"}
-        and fb.looks_cut_off(response_text)
-    ):
+    if not response_tool_call and is_truncated_draft(response.stop_reason, response_text):
         preserve_partial_response = fb.should_preserve_cutoff_partial(response_text)
         continuation_response: LLMResponse | None = None
         continuation_text = ""
@@ -890,6 +772,7 @@ async def complete_conversation_turn(
                 stream_callback=provider_stream_func,
                 stream_message_uuid=stream_message_uuid,
                 initial_response=response,
+                grounded_document=rag_answer,
             )
             if retry_response.tool_call:
                 response_tool_call = retry_response.tool_call or {}
@@ -906,158 +789,76 @@ async def complete_conversation_turn(
                     stream_message_uuid=stream_message_uuid,
                 )
                 if recovered:
-                    if _compact_summary_fallback_enabled():
-                        response_from_compact_summary = True
                     response_text = recovered
+    # Check the effective draft after any continuation, before a notice can
+    # hide an unfinished sentence. An accepted citation repair supersedes it.
+    incomplete_draft = (
+        rag_answer and not response_tool_call
+        and is_truncated_draft(response.stop_reason, response_text)
+    )
     if is_post_tool_result_turn and (not response_tool_call):
         retrieval_notice = document_retrieval_notice(last_message)
         if retrieval_notice:
             response_text = append_retrieval_notice_if_missing(
                 response_text, retrieval_notice
             )
+    citation_repair_failed = False
     if enforce_citations and (not response_tool_call):
+        from .rag_citation_evidence import misplaced_identifiers
+
+        bound_sources = getattr(getattr(publication, "policy", None), "sources", ())
+        misplaced = misplaced_identifiers(response_text, bound_sources)
         is_streaming_turn = callable(provider_stream_func)
-        require_cited_numeric_claims = current_stage() == "direct_synthesis"
-        original_response_text = (response_text or "").strip()
+        require_cited_numeric_claims = True
         citations_valid = citations.response_has_required_citations(
-            response_text,
-            citation_allowlist,
+            response_text, citation_allowlist,
             require_cited_numeric_claims=require_cited_numeric_claims,
         )
-        original_invalid = citations.find_invalid_citations(
-            original_response_text, citation_allowlist
-        )
-        original_has_any_citation = bool(
-            citations.extract_citations(original_response_text)
-        )
-        should_soft_accept_original = (
-            (not citations_valid)
-            and (not original_invalid)
-            and original_has_any_citation
-            and fb.is_high_quality_summary(original_response_text)
-        )
-        should_soft_accept_image_display = (
-            (not citations_valid)
-            and (not original_invalid)
-            and _latest_user_requested_image(conversation)
-            and bool(imgctx.recent_tool_image_markdown(conversation, max_images=1))
-        )
-        should_soft_accept_compact_summary = (
-            (not citations_valid)
-            and response_from_compact_summary
-            and (not original_invalid)
-            and bool(original_response_text)
-        )
-        # Direct synthesis must repair uncited claims before deferred delivery;
-        # fluent prose, figures, and compact summaries are not citation evidence.
-        if current_stage() != "direct_synthesis" and (
-            should_soft_accept_original
-            or should_soft_accept_image_display
-            or should_soft_accept_compact_summary
-        ):
-            citations_valid = True
-        if (not citations_valid) and (not is_streaming_turn):
-            invalid = citations.find_invalid_citations(
-                response_text, citation_allowlist
-            )
-            prior_for_retry = response_text
-            if len(prior_for_retry) > citation_retry_prior_max_chars:
-                prior_for_retry = (
-                    prior_for_retry[:citation_retry_prior_max_chars].rstrip()
-                    + "\n[Truncated for citation retry.]"
-                )
-            retry_prompt = citations.build_citation_retry_prompt(
-                prior_answer=prior_for_retry,
-                allowed_citations=citation_allowlist,
-                invalid_citations=invalid,
-            )
-            if require_cited_numeric_claims:
-                retry_prompt += (
-                    "\n\nNumeric factual sentences need citations at the claim. "
-                    "For a computed comparison, cite every source supplying "
-                    "an input "
-                    "at that comparison; a trailing Sources list is not sufficient."
-                )
-            retry_messages = message_dicts + [
-                {"role": "assistant", "content": response_text},
-                {"role": "user", "content": retry_prompt},
-            ]
-            retry_pydantic_messages = messages_for_bot + [
-                AssistantMessage(content=response_text, stop_reason="stop"),
-                UserMessage(content=retry_prompt),
-            ]
-            retry_args = llm.base_args | {
-                "_synthesis_phase": "citation_repair",
-                "system": request_system_prompt,
-                "messages": retry_messages,
-                "messages_pydantic": retry_pydantic_messages,
-                "max_tokens": _resolve_post_tool_max_tokens(
-                    conversation,
-                    default_cap=post_tool_max_tokens,
+        if (not citations_valid or misplaced) and (not is_streaming_turn):
+            from .rag_citation_repair import retry_citation_draft
+
+            repair = await retry_citation_draft(
+                llm, response_text, citation_allowlist, bound_sources, misplaced,
+                prior_max_chars=citation_retry_prior_max_chars,
+                system_prompt=request_system_prompt,
+                messages=message_dicts,
+                pydantic_messages=messages_for_bot,
+                max_tokens=_resolve_post_tool_max_tokens(
+                    conversation, default_cap=post_tool_max_tokens,
                     global_max=_post_tool_global_max(max_tokens),
                 ),
-                "stream_callback": provider_stream_func,
-                "stream_message_uuid": stream_message_uuid,
-            }
-            retry_response = await llm.get_message(**retry_args)
-            if retry_response and (not retry_response.tool_call):
-                response = retry_response
-                response_text = (retry_response.text or "").strip()
+                stream_callback=provider_stream_func,
+                stream_message_uuid=stream_message_uuid,
+            )
+            if repair is not None:
+                response, response_text, misplaced, incomplete_draft = repair
                 response_tool_call = {}
-        retry_invalid = citations.find_invalid_citations(
-            response_text, citation_allowlist
-        )
-        if retry_invalid and (
+        citation_repair_failed = incomplete_draft or bool(misplaced) or (
             not citations.response_has_required_citations(
-                response_text,
-                citation_allowlist,
+                response_text, citation_allowlist,
                 require_cited_numeric_claims=require_cited_numeric_claims,
             )
-        ):
-            if is_streaming_turn:
-                response_text = (
-                    response_text.rstrip()
-                    + "\n\n[Note: Some citation tokens could not be verified "
-                    "against retrieved chunks.]"
-                )
-            else:
-                if _extractive_evidence_ui_enabled():
-                    cited_extract = citations.synthesize_cited_extract_from_results(
-                        conversation
-                    ) or citations.synthesize_doc_level_extract_from_results(
-                        conversation
-                    )
-                    if cited_extract:
-                        response_text = cited_extract
-                        response_tool_call = {}
-        if (
-            _extractive_evidence_ui_enabled()
-            and (not response_tool_call)
-            and (
-                not response_text.strip()
-                or response_text.strip()
-                == visibility.clean_response_failure_text(after_tool_result=True)
-            )
-        ):
-            cited_extract = citations.synthesize_cited_extract_from_results(
-                conversation
-            ) or citations.synthesize_doc_level_extract_from_results(conversation)
-            if cited_extract:
-                response_text = cited_extract
-                response_tool_call = {}
+        )
+        # Bound publication owns authorized fallback; keep failed drafts intact.
+        if citation_repair_failed and publication is None:
+            from lib.llm.answer_publication import LIMITED_ANSWER
+
+            response_text = LIMITED_ANSWER
     should_append_final_sources = bool(
         (use_live_citation_stream or defer_stream_until_final)
+        and not citation_repair_failed
         and source_allowlist
         and citations.citation_sources_append_enabled()
     )
     if (
         should_append_final_sources
         and (not response_tool_call)
+        and not response_text.startswith(
+            "I could not produce a reliably cited answer from the selected excerpts."
+        )
         and visibility.should_append_citation_sources(response_text)
     ):
-        response_text = _append_citation_sources_if_missing(
-            response_text, source_allowlist
-        )
+        response_text = _append_citation_sources_if_missing(response_text, source_allowlist)
     if response_tool_call:
         response_text = visibility.strip_tool_markup(
             visibility.strip_thinking_blocks(response_text)
@@ -1080,9 +881,27 @@ async def complete_conversation_turn(
         message_uuid=response.message_uuid or uuid.uuid4(),
         **response_tool_call,
     )
-    if DEBUG:
-        print("Response from LLM:")
-        pp(new_msg.model_dump())
+    if (
+        not new_msg.tool_call_id
+        and (
+            citations.find_invalid_citations(new_msg.content, set())
+            or "/aquillm/document_image/" in new_msg.content
+        )
+    ):
+        # No newly generated answer can revive historical document authority.
+        rag_answer = True
+    if rag_answer and not new_msg.tool_call_id:
+        from lib.llm.answer_publication import LIMITED_ANSWER, bind_answer
+
+        if publication is None:
+            new_msg.content = LIMITED_ANSWER
+            new_msg._rag_answer = True
+        else:
+            # Keep the entire cut-off draft for presentation checks. Only its
+            # independently recoverable complete units can reach the final text.
+            options = {"incomplete_draft": True} if incomplete_draft else {}
+            answer = await publication.finalize(new_msg.content, **options)
+            bind_answer(new_msg, answer, publication)
     if (
         defer_stream_until_final
         and callable(stream_func)
@@ -1095,6 +914,7 @@ async def complete_conversation_turn(
             content=new_msg.content,
             stop_reason=new_msg.stop_reason,
             usage=new_msg.usage,
+            message=new_msg,
         )
 
     return conversation + [new_msg], "changed"
