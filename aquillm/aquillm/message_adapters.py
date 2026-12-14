@@ -14,15 +14,17 @@ from json import dumps
 from django.core.serializers.json import DjangoJSONEncoder
 from django.db import transaction
 
-from lib.llm.providers.visibility import assistant_content_for_frontend
-
 from .llm import (
     AssistantMessage,
     Conversation,
     LLM_Message,
     ToolMessage,
 )
-from .message_conversion import django_message_to_pydantic, pydantic_message_to_django
+from .message_conversion import (
+    django_message_to_pydantic,
+    frontend_message_content,
+    pydantic_message_to_django,
+)
 from .models import Message, WSConversation
 from .message_history import retained_tool_history
 
@@ -60,19 +62,6 @@ def _feedback_matches(convo: Conversation, rows: list[Message]) -> bool:
     )
 
 
-def _frontend_message_content(msg: LLM_Message) -> str:
-    if getattr(msg, "_rag_answer", False):
-        return msg.content
-    if msg.content == "** Empty Message, tool call **":
-        return ""
-    if isinstance(msg, AssistantMessage):
-        history = retained_tool_history(msg)
-        if history is not None and history.tool_call_name:
-            return ""
-        return assistant_content_for_frontend(msg)
-    return msg.content
-
-
 def load_conversation_from_db(db_convo: WSConversation) -> Conversation:
     """Load messages and capture their content revision on this writer's handle.
 
@@ -94,7 +83,8 @@ def load_conversation_from_db(db_convo: WSConversation) -> Conversation:
 
 
 def save_conversation_to_db(
-    convo: Conversation, db_convo: WSConversation, *, selected_collections=None
+    convo: Conversation, db_convo: WSConversation, *, selected_collections=None,
+    skill_overrides=None,
 ) -> None:
     """Replace the transcript only if this writer's loaded revision is current.
 
@@ -136,6 +126,14 @@ def save_conversation_to_db(
         if selected_collections is not None:
             db_convo.selected_collection_ids = list(selected_collections)
             update_fields.append("selected_collection_ids")
+        saved_overrides = (
+            dict(locked.skill_overrides or {})
+            if skill_overrides is None
+            else dict(skill_overrides)
+        )
+        if skill_overrides is not None:
+            db_convo.skill_overrides = saved_overrides
+            update_fields.append("skill_overrides")
         db_convo.save(update_fields=update_fields)
 
         existing_by_uuid = {row.message_uuid: row for row in existing_rows}
@@ -230,6 +228,7 @@ def save_conversation_to_db(
     # that transaction later rolls back (e.g. publication cancellation), this
     # handle must reload; the next attempted save safely reports a conflict.
     db_convo._transcript_revision = (db_convo.pk, saved_revision)
+    db_convo.skill_overrides = saved_overrides
 
 
 def build_frontend_conversation_json(db_convo: WSConversation) -> dict:
@@ -247,7 +246,7 @@ def build_frontend_conversation_json(db_convo: WSConversation) -> dict:
         # Fields included for every message type
         msg_dict = {
             "role": msg.role,
-            "content": _frontend_message_content(pydantic_msg),
+            "content": frontend_message_content(pydantic_msg),
             "message_uuid": str(msg.message_uuid),  # convert UUID to string for JSON
             "rating": msg.rating,
         }
@@ -275,7 +274,7 @@ def build_frontend_conversation_json(db_convo: WSConversation) -> dict:
 
 
 def pydantic_message_to_frontend_dict(msg: LLM_Message) -> dict:
-    content = _frontend_message_content(msg)
+    content = frontend_message_content(msg)
     msg_dict = {
         "role": msg.role,
         "content": content,

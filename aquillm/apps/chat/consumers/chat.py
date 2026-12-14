@@ -99,7 +99,7 @@ class ChatConsumer(AsyncWebsocketConsumer):
         self.transport_connected = False
 
     async def _save_conversation(
-        self, create_memories=False, *, selected_collections=None
+        self, create_memories=False, *, selected_collections=None, skill_overrides=None
     ):
         from apps.chat.consumers.chat_persistence import save_chat_conversation
 
@@ -107,6 +107,7 @@ class ChatConsumer(AsyncWebsocketConsumer):
             self,
             create_memories=create_memories,
             selected_collections=selected_collections,
+            skill_overrides=skill_overrides,
             enqueue_functions=(
                 enqueue_conversation_memories_task,
                 enqueue_index_conversation_task,
@@ -115,12 +116,7 @@ class ChatConsumer(AsyncWebsocketConsumer):
 
     @database_sync_to_async
     def __get_convo(self, convo_id: int, user: User):
-        convo = WSConversation.objects.filter(id=convo_id).first()
-        if convo:
-            if convo.owner == user:
-                return convo
-            return None
-        return convo
+        return WSConversation.objects.filter(pk=convo_id, owner=user).first()
 
     def _apply_saved_collection_selection(self) -> None:
         if self.db_convo is None:

@@ -20,6 +20,10 @@ def test_shipping_compose_variants_wire_sidecar_revisions(tmp_path) -> None:
             "VLLM_API_KEY": "must-not-win",
             "VLLM_DOWNLOAD_DIR": "/must-not-win",
             "VLLM_PYTHON_BIN": "must-not-win",
+            "MEM0_QDRANT_API_KEY": "contract-test-only",
+            # Exercise shipping defaults, independent of the evaluation profile.
+            "MEM0_EMBED_GPU_MEMORY_UTILIZATION": "",
+            "APP_RERANK_GPU_MEMORY_UTILIZATION": "",
         },
     )
     for name in ("base.yml", "development.yml", "production.yml"):
@@ -31,6 +35,8 @@ def test_shipping_compose_variants_wire_sidecar_revisions(tmp_path) -> None:
         for key in ("VLLM_REVISION", "VLLM_TOKENIZER_REVISION", "VLLM_CODE_REVISION"):
             assert embed_env[key] == embed_env["VLLM_REVISION"]
             assert rerank_env[key] == RERANK_REVISION
+        assert embed_env["VLLM_GPU_MEMORY_UTILIZATION"] == "0.12"
+        assert rerank_env["VLLM_GPU_MEMORY_UTILIZATION"] == "0.15"
         assert embed_env["VLLM_RUNNER"] == "pooling"
         assert embed_env["VLLM_DTYPE"] == "float16"
         assert embed_env["VLLM_TRUST_REMOTE_CODE"] == "1"
@@ -91,9 +97,6 @@ def test_shipping_compose_variants_wire_sidecar_revisions(tmp_path) -> None:
             assert "VLLM_STRICT_PROTECTED_ARGS" not in ordinary
             assert "VLLM_PYTHON_BIN" not in ordinary
         if name == "base.yml":
-            assert (
-                "VLLM_GPU_MEMORY_UTILIZATION=${MEM0_EMBED_GPU_MEMORY_UTILIZATION:-0.20}"
-            ) in embed
             assert "VLLM_MAX_MODEL_LEN=${MEM0_EMBED_MAX_MODEL_LEN:-2048}" in embed
             assert (
                 "VLLM_MODEL=${APP_RERANK_VLLM_MODEL:-Qwen/Qwen3-VL-Reranker-2B}"
@@ -103,9 +106,6 @@ def test_shipping_compose_variants_wire_sidecar_revisions(tmp_path) -> None:
             ) in rerank
             assert (
                 "VLLM_TOKENIZER=${APP_RERANK_TOKENIZER:-Qwen/Qwen3-VL-Reranker-2B}"
-            ) in rerank
-            assert (
-                "VLLM_GPU_MEMORY_UTILIZATION=${APP_RERANK_GPU_MEMORY_UTILIZATION:-0.30}"
             ) in rerank
             assert "VLLM_MAX_MODEL_LEN=${APP_RERANK_MAX_MODEL_LEN:-1024}" in rerank
             assert "Qwen/Qwen3-Reranker-4B" not in rerank
@@ -127,7 +127,8 @@ def test_env_example_declares_reranker_revision() -> None:
     assert lines.count("APP_RERANK_VLLM_RUNNER=pooling") == 1
     assert lines.count("APP_RERANK_VLLM_DTYPE=float16") == 1
     assert lines.count("APP_RERANK_VLLM_TASK=") == 1
-    assert lines.count("APP_RERANK_GPU_MEMORY_UTILIZATION=0.30") == 1
+    assert lines.count("MEM0_EMBED_GPU_MEMORY_UTILIZATION=0.12") == 1
+    assert lines.count("APP_RERANK_GPU_MEMORY_UTILIZATION=0.15") == 1
     rerank_extra_args = next(
         line for line in lines if line.startswith("APP_RERANK_VLLM_EXTRA_ARGS=")
     )

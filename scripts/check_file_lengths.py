@@ -13,13 +13,11 @@ MAX_LINES = 300
 # main/development reconciliation. Unrelated new files never enter this map.
 # A path must match its count: shrinking ratchets down; growth always fails.
 _BASELINE_MAX_LINES: dict[str, int] = {
-    "aquillm/apps/chat/consumers/chat.py": 301,
-    "aquillm/apps/chat/consumers/chat_receive.py": 439,
+    "aquillm/apps/chat/consumers/chat_receive.py": 435,
     "aquillm/apps/chat/evals/evidence_review_packet.py": 310,
     "aquillm/apps/chat/services/collection_prompt_skills.py": 406,
     "aquillm/apps/chat/services/tool_wiring/documents.py": 325,
     "aquillm/apps/chat/tests/test_chat_connection_lifecycle.py": 534,
-    "aquillm/apps/chat/tests/test_chat_consumer_append.py": 374,
     "aquillm/apps/chat/tests/test_collection_prompt_skills.py": 561,
     "aquillm/apps/chat/tests/test_direct_rag_pipeline.py": 554,
     "aquillm/apps/chat/tests/test_evidence_review_packet.py": 485,

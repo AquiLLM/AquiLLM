@@ -11,6 +11,20 @@ from tests.integration.compose_render_test_support import (
 REPOSITORY_ROOT = Path(__file__).resolve().parents[3]
 
 
+def test_production_qdrant_requires_a_key_and_ignores_ambient_credentials(monkeypatch):
+    monkeypatch.setenv("MEM0_QDRANT_API_KEY", "ambient-must-not-be-used")
+    production = (REPOSITORY_ROOT / "deploy/compose/production.yml",)
+    rendered = render_compose_with_reviewed_env(production, profile="knowledge-graph")
+    qdrant = rendered["services"]["qdrant"]
+    assert qdrant["environment"]["QDRANT__SERVICE__API_KEY"] == "contract-test-only"
+    with pytest.raises(AssertionError, match="Set MEM0_QDRANT_API_KEY for production"):
+        render_compose_with_reviewed_env(
+            production,
+            profile="knowledge-graph",
+            environment_overrides={"MEM0_QDRANT_API_KEY": ""},
+        )
+
+
 def test_render_compose_uses_disposable_env_when_repository_env_is_absent(tmp_path):
     checkout = tmp_path / "checkout"
     compose_file = checkout / "deploy/compose/development.yml"

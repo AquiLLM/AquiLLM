@@ -198,15 +198,17 @@ async def handle_chat_receive(consumer: Any, text_data: str) -> None:
         consumer.skill_overrides = saved_overrides
         return saved_overrides
 
-    async def update_selected_collections(data: dict) -> None:
-        selected_collections = _validated_collection_ids(data.get("collections", []))
-        overrides = (
-            await database_sync_to_async(validate_skill_overrides)(
-                consumer.user, data["skill_overrides"]
-            )
-            if "skill_overrides" in data
-            else None
+    async def _validated_context(data: dict) -> tuple[list[Any], dict[str, bool] | None]:
+        selected = _validated_collection_ids(data.get("collections", []))
+        if "skill_overrides" not in data:
+            return selected, None
+        overrides = await database_sync_to_async(validate_skill_overrides)(
+            consumer.user, data["skill_overrides"]
         )
+        return selected, overrides
+
+    async def update_selected_collections(data: dict) -> None:
+        selected_collections, overrides = await _validated_context(data)
         request_id = data.get("request_id")
         if "request_id" in data and (
             not isinstance(request_id, str) or not request_id or len(request_id) > 128
@@ -230,19 +232,8 @@ async def handle_chat_receive(consumer: Any, text_data: str) -> None:
 
         assert consumer.convo is not None
 
-        selected_collections = _validated_collection_ids(data.get("collections", []))
-        overrides = (
-            await database_sync_to_async(validate_skill_overrides)(
-                consumer.user, data["skill_overrides"]
-            )
-            if "skill_overrides" in data
-            else None
-        )
+        selected_collections, overrides = await _validated_context(data)
         message = UserMessage.model_validate(data["message"])
-        if overrides is not None:
-            await _apply_context_selection(selected_collections, overrides)
-        else:
-            consumer.col_ref.collections = selected_collections
         consumer.convo += message
         files: list[ConversationFile] = []
         if "files" in data:
@@ -271,8 +262,13 @@ async def handle_chat_receive(consumer: Any, text_data: str) -> None:
         consumer.convo[-1].tools = active_tools
         consumer.convo[-1].files = [(file.name, file.id) for file in files]
         consumer.convo[-1].tool_choice = tool_choice
-        await consumer._save_conversation(
-            create_memories=False, selected_collections=selected_collections
+        context = {"selected_collections": selected_collections}
+        if overrides is not None:
+            context["skill_overrides"] = overrides
+        await consumer._save_conversation(create_memories=False, **context)
+        consumer.col_ref.collections = selected_collections
+        consumer.skill_overrides = dict(
+            getattr(consumer.db_convo, "skill_overrides", {}) or {}
         )
         consumer.last_sent_sequence = len(consumer.convo) - 1
         logger.debug("obs.chat.append_completed")

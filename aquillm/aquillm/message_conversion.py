@@ -1,10 +1,23 @@
 """Convert runtime messages and stored rows without persisting or publishing."""
 
-from lib.llm.providers.visibility import sanitize_assistant_text
+from lib.llm.providers.visibility import assistant_content_for_frontend, sanitize_assistant_text
 
 from .llm import AssistantMessage, LLM_Message, ToolMessage, UserMessage
 from .models import Message, WSConversation
 from .message_history import capture_tool_history, retained_tool_history
+
+
+def frontend_message_content(msg: LLM_Message) -> str:
+    if getattr(msg, "_rag_answer", False):
+        return msg.content
+    if msg.content == "** Empty Message, tool call **":
+        return ""
+    if isinstance(msg, AssistantMessage):
+        history = retained_tool_history(msg)
+        if history is not None and history.tool_call_name:
+            return ""
+        return assistant_content_for_frontend(msg)
+    return msg.content
 
 
 def pydantic_message_to_django(
