@@ -147,18 +147,18 @@ If you use AquiLLM in your research, please cite the [architecture paper](https:
 
 ### Current Contributors
 
-* Chandler Campbell (Southern Oregon University)
 * Jack Stark (UCLA)
-* Jackson Godsey (Southern Oregon University)
-* Tee Grant (Southern Oregon University)
 * Morgan Himes (UCLA)
 * Andrew Lizarraga (UCLA)
 * Jacob Nowack (Southern Oregon University)
 * Srinath Saikrishnan (UCLA)
 * Jonathan Soriano (UCLA)
 
-### Other Contributors
+### Past Contributors
 
+* Chandler Campbell (Southern Oregon University)
+* Jackson Godsey (Southern Oregon University)
+* Tee Grant (Southern Oregon University)
 * Skyler Acosta (Southern Oregon University)
 * Zhuo Chen (University of Washington)
 * Kevin Donlon (Southern Oregon University)
