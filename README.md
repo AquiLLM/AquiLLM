@@ -12,6 +12,9 @@
   <a href="#citing-aquillm">Cite AquiLLM</a> ·
   <a href="https://aquillm.org/">Project website</a>
 </p>
+<p align="center">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL_v2-blue.svg" alt="GNU GPL v2 license"></a>
+</p>
 
 AquiLLM is an open-source application that lets a research group ask questions across shared collections and open the sources behind an answer. Run the models on your own hardware with vLLM or connect to hosted providers.
 
