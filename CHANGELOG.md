@@ -1,5 +1,56 @@
 # Changelog
 
+## [0.1.3](https://github.com/AquiLLM/AquiLLM/compare/v0.1.2...v0.1.3) (2026-12-15)
+
+
+### Features
+
+* adopt current PDF sources without rewriting citation history ([d23ccaf](https://github.com/AquiLLM/AquiLLM/commit/d23ccaf626562d32bed7b2de4864b6ac2f9ce4dd))
+* retain bounded comparison evidence through final selection ([bc6806b](https://github.com/AquiLLM/AquiLLM/commit/bc6806b589ec70ba4fbd54f1b0fd271d93ca6984))
+* **retrieval:** nominate indexed abstracts from vector-ranked PDFs ([bb2c6c4](https://github.com/AquiLLM/AquiLLM/commit/bb2c6c414e15dd14ab936593936825190a6f461c))
+
+
+### Bug Fixes
+
+* assess acquired evidence independently of follow-up capacity ([0a0fa6a](https://github.com/AquiLLM/AquiLLM/commit/0a0fa6aaf4125212f45bad369d5d164a6fed94ad))
+* bind support hint settings to evaluation evidence ([b3914f1](https://github.com/AquiLLM/AquiLLM/commit/b3914f1fd94f3acd5e8061a26b7c7217f6f1bfaf))
+* **chat:** preserve citation formatting requests during retrieval ([0bc924f](https://github.com/AquiLLM/AquiLLM/commit/0bc924f6abf6d1dfd52ea57a052d797fe8bff336))
+* **chat:** recognize citation instructions on standalone research questions ([18956ad](https://github.com/AquiLLM/AquiLLM/commit/18956adfc7194a324f978050b365fed2c401c88c))
+* complete baseline retrieval without starving answers ([085ed59](https://github.com/AquiLLM/AquiLLM/commit/085ed594028c7759529bb11e22a633d1b1f2b186))
+* preserve ordinary answer work through optional recovery ([a4ca095](https://github.com/AquiLLM/AquiLLM/commit/a4ca0951980766d1d558460507b1fecb68d0145b))
+* propagate graph representation mode to background workers ([7ee1e5d](https://github.com/AquiLLM/AquiLLM/commit/7ee1e5d5d7b529911e5eb1a0f1e331114ca156b5))
+* **rag:** ground inventory comparisons in model-selected sources ([b9fcbe6](https://github.com/AquiLLM/AquiLLM/commit/b9fcbe60624a706a6c91edbd8229a43eff188fad))
+* **rag:** ground scientific definitions, methods and section citations ([8919c41](https://github.com/AquiLLM/AquiLLM/commit/8919c419e69cdb4640c156231c1d0b34f5a07562))
+* **rag:** protect cited drafts and skip blocked ranking hints ([5ef0acc](https://github.com/AquiLLM/AquiLLM/commit/5ef0acc80804c3243e8c261ed36f59514ced221b))
+* **rag:** reject unsupported membership changes for shared entries ([0aa88ab](https://github.com/AquiLLM/AquiLLM/commit/0aa88ab4f02192a8716006ab047f26c3a268a77f))
+* replace forced comparison selection with bounded evidence hints ([f52d7cc](https://github.com/AquiLLM/AquiLLM/commit/f52d7cc8fa3fc2035159bf195f748c371e35691a))
+* restore iterative retrieval and evidence-grounded synthesis ([a83a1ef](https://github.com/AquiLLM/AquiLLM/commit/a83a1efe5c2ee6ef25a01c1f4379ea615062d17c))
+* retain charged sources beyond native metadata prefixes ([54e8f60](https://github.com/AquiLLM/AquiLLM/commit/54e8f601c5db4ec44e4c5562e064859cd3199e64))
+* size graph extraction workers to container CPU quotas ([f4958fb](https://github.com/AquiLLM/AquiLLM/commit/f4958fb3bc6f4edca11ebffa238f91ee8f29bbb5))
+* version cleaned PDF outputs and fence embedding continuation dispatch ([cd82479](https://github.com/AquiLLM/AquiLLM/commit/cd824799743d0d43df4bf69cdd722e19f64281bb))
+
+
+### Performance Improvements
+
+* **chat:** reuse exact request token counts during cited answer synthesis ([016ccd3](https://github.com/AquiLLM/AquiLLM/commit/016ccd3eb6e3427a3c6d53ca8ee4d04547d3494f))
+* coalesce equal fresh graph representation checks ([8dfddbd](https://github.com/AquiLLM/AquiLLM/commit/8dfddbd6d7efd259986ba023f4c2b4a4b6890d5d))
+* **graph:** narrow provenance reads and enforce native materialization deadlines ([d3c79eb](https://github.com/AquiLLM/AquiLLM/commit/d3c79eb2061dbed420a4817fa57cc2880f6554b9))
+* **rerank:** count a fitting final source window once ([454914f](https://github.com/AquiLLM/AquiLLM/commit/454914fc71929bba214b63ae8f5bf35361323f85))
+
+
+### Documentation
+
+* checkpoint retrieval diagnostics and remaining acceptance work ([8e093e2](https://github.com/AquiLLM/AquiLLM/commit/8e093e29cb0e8f4dcce3ebca8607b1aea85309e3))
+* correct README license badge to GPL-2.0 ([cbaf7f3](https://github.com/AquiLLM/AquiLLM/commit/cbaf7f3d6a730a98958fe1ad0f0ea45c3d58640e))
+* correct README license badge to GPL-2.0 ([d480600](https://github.com/AquiLLM/AquiLLM/commit/d48060069971938ae5247fc65c545b03733ed0cb))
+* correct README license badge to GPL-2.0 ([#253](https://github.com/AquiLLM/AquiLLM/issues/253)) ([cbaf7f3](https://github.com/AquiLLM/AquiLLM/commit/cbaf7f3d6a730a98958fe1ad0f0ea45c3d58640e))
+* make the research workflow and local setup easy to find ([8004f0b](https://github.com/AquiLLM/AquiLLM/commit/8004f0b457adcf9dca00deefd4e23386cd7a01b2))
+* record integrated retrieval results and remaining quality gaps ([71bb0bc](https://github.com/AquiLLM/AquiLLM/commit/71bb0bc8c4e83b8112d6768da0a8d4b4377efa08))
+* record matched ranking and background indexing results ([eae8cce](https://github.com/AquiLLM/AquiLLM/commit/eae8cce827c37d40d218bf667cc0cfdf6c595e97))
+* record scoped retrieval, source allocation and ranking results ([b29bef6](https://github.com/AquiLLM/AquiLLM/commit/b29bef67ce99c3fb1b79e474fb183e5405754ab0))
+* update CITATION.cff to v0.1.2 ([77dfdbd](https://github.com/AquiLLM/AquiLLM/commit/77dfdbde447751daa26f3493d46fb740f0ae7f4c))
+* update current and past contributors ([a976fcb](https://github.com/AquiLLM/AquiLLM/commit/a976fcbeb3f93ac9783758f60fd5c26ffd2ed375))
+
 ## [0.1.2](https://github.com/AquiLLM/AquiLLM/compare/v0.1.1...v0.1.2) (2026-10-31)
 
 
