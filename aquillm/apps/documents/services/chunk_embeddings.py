@@ -1,10 +1,10 @@
 """Embedding generation for document text/image chunks."""
+
 from __future__ import annotations
 
+from collections.abc import Callable
 from os import getenv
-from typing import TYPE_CHECKING, Any, Callable, Optional
-
-from tenacity import retry, wait_exponential
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from apps.documents.models.chunks import TextChunk
@@ -27,7 +27,13 @@ def multimodal_caption(chunk: TextChunk) -> str:
 
 
 def image_data_url(chunk: TextChunk) -> str | None:
+    from lib.llm.turn_context import current_turn
+    if current_turn() is not None:
+        from .representation_media_acquisition import captured_chunk_data_url
+        return captured_chunk_data_url(chunk)
     if chunk.modality != chunk.Modality.IMAGE:
+        return None
+    if getattr(chunk, "representation_generation_id", None) or getattr(chunk, "legacy_source_snapshot_id", None):
         return None
     try:
         doc = chunk.document
@@ -60,23 +66,24 @@ def image_embedding_payloads(chunk: TextChunk) -> list[Any]:
     ]
 
 
-@retry(wait=wait_exponential())
-def get_chunk_embedding(chunk: TextChunk, callback: Optional[Callable[[], None]] = None):
-    from aquillm.utils import get_embedding, get_multimodal_embedding
+def get_chunk_embedding(chunk: TextChunk, callback: Callable[[], None] | None = None):
+    from aquillm.utils import get_embedding_result, get_multimodal_embedding_result
 
     if chunk.modality == chunk.Modality.IMAGE:
         img_url = image_data_url(chunk)
         caption = multimodal_caption(chunk)
         if img_url:
-            chunk.embedding = get_multimodal_embedding(
+            result = get_multimodal_embedding_result(
                 prompt=caption,
                 image_data_url=img_url,
                 input_type="search_document",
             )
         else:
-            chunk.embedding = get_embedding(caption, input_type="search_document")
+            result = get_embedding_result(caption, input_type="search_document")
     else:
-        chunk.embedding = get_embedding(chunk.content, input_type="search_document")
+        result = get_embedding_result(chunk.content, input_type="search_document")
+    chunk.embedding = result.vector
+    chunk.embedding_provenance = result.provenance
     if callback:
         callback()
 

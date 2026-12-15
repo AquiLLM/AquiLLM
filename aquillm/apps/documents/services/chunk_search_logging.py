@@ -7,6 +7,16 @@ from apps.documents.services.chunk_rerank_score_transport import serialize_score
 from lib.retrieval_redaction import RetrievalLogReason, retrieval_log_fields
 
 
+def log_schedule_fallback(logger, requested_schedule):
+    if requested_schedule == "native_closure":
+        logger.info(
+            "obs.rag.acquisition_schedule_fallback",
+            **retrieval_log_fields(
+                reason=RetrievalLogReason.NATIVE_INELIGIBLE, count=0, elapsed_ms=0.0,
+            ),
+        )
+
+
 def completed_search_diagnostics(
     logger,
     model_cls,
@@ -53,6 +63,15 @@ def completed_search_diagnostics(
     }
     if overlay_enabled:
         diagnostics.update(graph_diagnostics)
+    coverage = snapshot.full_text_coverage
+    if coverage is not None and coverage.status != "disabled":
+        diagnostics["full_text_coverage"] = {
+            "status": coverage.status,
+            "indexed_modalities": coverage.indexed_modalities,
+            "text_count": coverage.text_count,
+            "indexed_count": coverage.indexed_count,
+            "unsupported_count": coverage.unsupported_count,
+        }
     if score_set is not None and reranked_results:
         diagnostics["_score_set"] = serialize_score_set(score_set)
     if not reranked_results:

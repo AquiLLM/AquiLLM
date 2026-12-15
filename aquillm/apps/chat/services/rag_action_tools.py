@@ -19,9 +19,16 @@ def admit_tool_action(
     kind, query="", document_id=None, chunk_id=None, *, include_images=False
 ):
     runtime = current_source_runtime()
-    if runtime is None:
+    turn = current_turn()
+    if turn is not None:
+        budget = turn.budget
+        if runtime is not None and runtime.budget is not budget:
+            return False
+    elif runtime is not None:
+        budget = runtime.budget
+    else:
         return True
-    runtime.budget.check_active()
+    budget.check_active()
     action = AcquisitionAction(
         kind, query, str(document_id) if document_id else None, chunk_id
     )
@@ -30,7 +37,7 @@ def admit_tool_action(
         signature = json.dumps(
             [signature, "include_images", True], separators=(",", ":")
         )
-    return runtime.budget.reserve_action(signature)
+    return budget.reserve_action(signature)
 
 
 def limited_action_result():
@@ -104,11 +111,13 @@ def source_views(results):
     runtime = current_source_runtime()
     if runtime is None:
         return ()
-    records = {
-        r["chunk_id"]: r
-        for result in results
-        for r in result.get("_source_provenance", ())
-    }
+    records, source_order = {}, {}
+    for result in results:
+        for record in result.get("_source_provenance", ()):
+            records[record["chunk_id"]] = record
+            source_order.setdefault(
+                (record["chunk_id"], record["source_fingerprint"]), len(source_order)
+            )
     sources = {}
     with runtime.lock:
         for row in runtime.cache.values():
@@ -119,4 +128,11 @@ def source_views(results):
                     row.pk, str(row.doc_id), row.chunk_number, revision, row.content
                 )
                 sources[source.identity] = source
-    return tuple(sources.values())
+    return tuple(
+        sorted(
+            sources.values(),
+            key=lambda source: source_order[
+                (source.chunk_id, source.source_fingerprint)
+            ],
+        )
+    )

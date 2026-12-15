@@ -116,12 +116,7 @@ class ChatConsumer(AsyncWebsocketConsumer):
 
     @database_sync_to_async
     def __get_convo(self, convo_id: int, user: User):
-        convo = WSConversation.objects.filter(id=convo_id).first()
-        if convo:
-            if convo.owner == user:
-                return convo
-            return None
-        return convo
+        return WSConversation.objects.filter(pk=convo_id, owner=user).first()
 
     def _apply_saved_collection_selection(self) -> None:
         if self.db_convo is None:

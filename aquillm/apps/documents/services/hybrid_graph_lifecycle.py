@@ -16,6 +16,8 @@ def start_graph(query, authorization, dependencies, enabled):
     ):
         return None
     settings = dependencies.settings
+    if getattr(settings, "graph_remediation_mode", "legacy") != "legacy":
+        return None
     if getattr(settings, "memgraph_traversal_enabled", None) is not True:
         return None
     timeout = getattr(settings, "graph_overall_timeout_ms", None)
@@ -24,24 +26,21 @@ def start_graph(query, authorization, dependencies, enabled):
     from apps.knowledge_graph.retrieval.scheduler import HybridGraphBranchScheduler
 
     try:
+        from .hybrid_graph_deadline import captured_graph_bound, graph_rerank_reserve_ms
+        bound = captured_graph_bound()
         return HybridGraphBranchScheduler(dependencies.runtime).start(
             query=query,
             authorization=authorization,
             settings=settings,
             deadline=perf_counter() + timeout / 1000,
+            caller_bound=bound,
+            downstream_reserve_ms=graph_rerank_reserve_ms() if bound is not None else 0,
         )
     except Exception:
         return None
 
 
 def query_embedding(query):
-    from apps.documents.services import rag_cache
-    from aquillm.utils import get_embedding
-    from lib.embeddings.config import get_local_embed_config
+    from .chunk_search_query_observation import query_embedding as observe
 
-    _base, _key, model = get_local_embed_config()
-    vector = rag_cache.get_cached_query_embedding(query, "search_query", model)
-    if vector is None:
-        vector = get_embedding(query)
-        rag_cache.set_cached_query_embedding(query, "search_query", model, vector)
-    return vector
+    return observe(query)

@@ -69,6 +69,7 @@ services:
     env_file:
       - ../../.env
     environment:
+      KG_GRAPH_REMEDIATION_MODE: ${KG_GRAPH_REMEDIATION_MODE:-legacy}
       <<: *common-env
       KG_QUERY_EXTRACTOR_URL: http://knowledge-graph-query-extractor:8000
       KG_QUERY_EXTRACTOR_BEARER_TOKEN: ${KG_QUERY_EXTRACTOR_BEARER_TOKEN:-}
@@ -114,6 +115,7 @@ services:
     env_file:
       - ../../.env
     environment:
+      KG_GRAPH_REMEDIATION_MODE: ${KG_GRAPH_REMEDIATION_MODE:-legacy}
       <<: *common-env
       KG_MEMGRAPH_URI:
       KG_MEMGRAPH_DATABASE:
@@ -147,6 +149,7 @@ services:
     env_file:
       - ../../.env
     environment:
+      KG_GRAPH_REMEDIATION_MODE: ${KG_GRAPH_REMEDIATION_MODE:-legacy}
       <<: *common-env
       DJANGO_DEBUG: ${DJANGO_DEBUG:-0}
       KG_BUILD_ENABLED: ${KG_BUILD_ENABLED:-0}
@@ -193,6 +196,7 @@ services:
     profiles: [knowledge-graph]
     restart: unless-stopped
     environment:
+      KG_GRAPH_REMEDIATION_MODE: ${KG_GRAPH_REMEDIATION_MODE:-legacy}
       SECRET_KEY: schema-worker-only
       DJANGO_DEBUG: "0"
       GOOGLE_OAUTH2_CLIENT_ID: disabled
@@ -319,6 +323,7 @@ services:
     profiles: [knowledge-graph]
     restart: unless-stopped
     environment:
+      KG_GRAPH_REMEDIATION_MODE: ${KG_GRAPH_REMEDIATION_MODE:-legacy}
       SECRET_KEY: ${SECRET_KEY:-}
       GOOGLE_OAUTH2_CLIENT_ID:
       GOOGLE_OAUTH2_CLIENT_SECRET:
@@ -340,6 +345,10 @@ services:
       KG_PROJECTION_FORMAT_VERSION: ${KG_PROJECTION_FORMAT_VERSION:-projection-v1}
       KG_PROJECTION_QUEUE: ${KG_PROJECTION_QUEUE:-knowledge_graph_projection}
       KG_PROJECTION_TIMEOUT_MS: ${KG_PROJECTION_TIMEOUT_MS:-5000}
+      KG_PROJECTION_JOB_TIMEOUT_MS: ${KG_PROJECTION_JOB_TIMEOUT_MS:-300000}
+      KG_MEMBERSHIP_CERTIFICATE_ENABLED: ${KG_MEMBERSHIP_CERTIFICATE_ENABLED:-0}
+      KG_MEMBERSHIP_CERTIFICATE_ISSUANCE_ENABLED: ${KG_MEMBERSHIP_CERTIFICATE_ISSUANCE_ENABLED:-0}
+      KG_FRONTIER_PACKED_WRITES_ENABLED: ${KG_FRONTIER_PACKED_WRITES_ENABLED:-0}
       KG_MAINTENANCE_INTERVAL_SECONDS: ${KG_MAINTENANCE_INTERVAL_SECONDS:-300}
       C_FORCE_ROOT: 1
       UV_PROJECT_ENVIRONMENT: /opt/venv
@@ -350,7 +359,7 @@ services:
       redis: {condition: service_healthy}
       memgraph_knowledge_graph: {condition: service_healthy}
     networks: [knowledge_graph_control, knowledge_graph_store]
-    command: /bin/sh -c 'exec /opt/venv/bin/celery -A aquillm worker --loglevel=info --queues="$${KG_PROJECTION_QUEUE}" --concurrency=1 --prefetch-multiplier=1 --hostname=worker-knowledge-graph-projection@%h'
+    command: /bin/sh -c 'exec /opt/venv/bin/celery -A aquillm worker --loglevel=info --queues="$${KG_PROJECTION_QUEUE},$${KG_PROJECTION_QUEUE}-maintenance" --pool=prefork --concurrency=1 --prefetch-multiplier=1 --hostname=worker-knowledge-graph-projection@%h'
 
   db:
     image: pgvector/pgvector:0.8.0-pg17

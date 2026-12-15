@@ -20,6 +20,33 @@ class SelectionCandidate:
     row: Mapping[str, object]
     prepared_evidence: PreparedEvidence | None = None
     token_cost: int | None = None
+    raw_score: float | None = None
+    scorer_fingerprint: str | None = None
+    scoring_kind: str = "rank_only"
+    score_interpretation: str = "unavailable"
+    source_start: int | None = None
+
+
+@dataclass(frozen=True)
+class OmittedRecoverySource:
+    chunk_id: int
+    doc_id: str
+    chunk_number: int
+    source_fingerprint: str
+    reason: str
+
+
+@dataclass(frozen=True)
+class PreparedSelection:
+    candidates: tuple[SelectionCandidate, ...]
+    score_status: str
+    reused_pairs: int
+    new_pairs: int
+    scoring_duration_ms: float
+    fallback_reason: str | None
+    acquired_count: int | None = None
+    omitted_optional: tuple[OmittedRecoverySource, ...] = ()
+    prepaid_selection: EvidenceSelection | None = None
 
 
 @dataclass(frozen=True)

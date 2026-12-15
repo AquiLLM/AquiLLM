@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import fields
 from datetime import UTC, datetime
 from enum import StrEnum
@@ -9,6 +10,7 @@ from math import isfinite
 from uuid import UUID
 
 _MAX_COUNT = 2**31 - 1
+_KEY_PATTERN = re.compile(r"[0-9a-f]{64}")
 
 
 def canonical_projection_bytes(value: object) -> bytes:
@@ -136,9 +138,7 @@ def _encode(value: object, provider_types: frozenset[type[object]]) -> object:
 def _key(value: object, name: str) -> None:
     if type(value) is not str:
         raise TypeError(f"{name} must be a built-in str")
-    if len(value) != 64 or any(
-        character not in "0123456789abcdef" for character in value
-    ):
+    if _KEY_PATTERN.fullmatch(value) is None:
         raise ValueError(f"{name} must be a lowercase SHA-256 hexadecimal key")
 
 
@@ -173,3 +173,10 @@ def _uuid(value: object, name: str) -> None:
         raise ValueError(f"{name} must be a canonical UUID") from error
     if value != str(parsed):
         raise ValueError(f"{name} must be a canonical lowercase UUID")
+
+
+_NATIVE_MEMBERSHIP_BINDING = {name: globals()[name] for name in (
+    "_encode", "_provider_types", "projection_checksum", "canonical_projection_bytes",
+    "_validate_top_level_records", "_key", "_token", "_count", "_uuid",
+    "fields", "sha256", "_MAX_COUNT", "_KEY_PATTERN")}
+_NATIVE_MEMBERSHIP_BINDING["json.dumps"] = json.dumps

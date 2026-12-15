@@ -1,6 +1,5 @@
 # ruff: noqa: E501,E701,E702
 """Pure, provider-neutral configuration for hybrid graph retrieval."""
-
 from __future__ import annotations
 
 import re
@@ -9,6 +8,7 @@ from dataclasses import dataclass, field
 from ipaddress import ip_address
 from urllib.parse import unquote_to_bytes, urlsplit
 
+from . import retrieval_config_modes as _modes
 from . import topology_gateway_config as _gateway
 
 __all__ = ("HybridRetrievalConfigError", "HybridRetrievalSettings", "SecretSetting", "QUERY_EXTRACTOR_MODEL", "QUERY_EXTRACTOR_MODEL_REVISION", "QUERY_SCHEMA_CHECKSUM", "QUERY_SCHEMA_VERSION", "load_django_hybrid_retrieval_settings", "load_hybrid_retrieval_settings", "select_evaluation_topology_backend")  # fmt: skip
@@ -65,22 +65,25 @@ class HybridRetrievalSettings:
     memgraph_projection_password: SecretSetting = field(repr=False); projection_postgres_source_dsn: SecretSetting = field(repr=False); projection_postgres_state_dsn: SecretSetting = field(repr=False)
     projection_queue: str; projection_schema_version: str; projection_format_version: str; projection_identifier_hmac_key: SecretSetting = field(repr=False)
     projection_identifier_key_version: str; projection_batch_size: int; projection_lease_seconds: int; projection_max_attempts: int; projection_retention: int
-    projection_max_lag_seconds: int; projection_timeout_ms: int; query_extractor_url: str = field(repr=False); query_extractor_bearer_token: SecretSetting = field(repr=False)
+    projection_max_lag_seconds: int; projection_timeout_ms: int; projection_job_timeout_ms: int; query_extractor_url: str = field(repr=False); query_extractor_bearer_token: SecretSetting = field(repr=False)
     query_extractor_model: str; query_extractor_model_revision: str; query_extractor_build_hash: str; query_extractor_expected_schema_version: str; query_extractor_expected_schema_checksum: str
     query_extractor_timeout_ms: int; query_max_bytes: int; query_max_codepoints: int; query_max_spans: int
     graph_overall_timeout_ms: int; graph_direct_timeout_ms: int; graph_extended_timeout_ms: int; graph_direct_max_seeds: int
     graph_direct_max_depth: int; graph_direct_max_nodes: int; graph_direct_max_edges: int; graph_direct_max_candidates: int
     graph_extended_max_seeds: int; graph_extended_max_depth: int; graph_extended_max_nodes: int; graph_extended_max_edges: int
     graph_extended_max_candidates: int; graph_fusion_rrf_k: int; direct_embedding_enabled: bool; direct_min_similarity: float
-    direct_winner_margin: float; graph_eval_parity_backend: str; ppr_restart_mode: str
+    direct_winner_margin: float; graph_eval_parity_backend: str; ppr_restart_mode: str; graph_remediation_mode: str
+    membership_certificate_enabled: bool = False
+    membership_certificate_issuance_enabled: bool = False
 _BOOL_DEFAULTS = dict.fromkeys((
     "KG_MEMGRAPH_PROJECTION_ENABLED", "KG_MEMGRAPH_TRAVERSAL_ENABLED",
-    "KG_GRAPH_DIRECT_ENABLED", "KG_GRAPH_EXTENDED_ENABLED", "KG_DIRECT_EMBEDDING_ENABLED",
+    "KG_GRAPH_DIRECT_ENABLED", "KG_GRAPH_EXTENDED_ENABLED", "KG_DIRECT_EMBEDDING_ENABLED", "KG_MEMBERSHIP_CERTIFICATE_ENABLED", "KG_MEMBERSHIP_CERTIFICATE_ISSUANCE_ENABLED",
 ), "0")
 _INT_RULES = {
+    "KG_PROJECTION_JOB_TIMEOUT_MS": ("300000", 100, 300000),
     "KG_PROJECTION_BATCH_SIZE": ("500", 1, 5000), "KG_PROJECTION_LEASE_SECONDS": ("300", 10, 3600), "KG_PROJECTION_MAX_ATTEMPTS": ("5", 1, 20), "KG_PROJECTION_RETENTION": ("2", 1, 50),
-    "KG_PROJECTION_MAX_LAG_SECONDS": ("300", 1, 86400), "KG_PROJECTION_TIMEOUT_MS": ("5000", 100, 60000), "KG_QUERY_EXTRACTOR_TIMEOUT_MS": ("75", 10, 1000), "KG_QUERY_MAX_BYTES": ("4096", 1, 16384), "KG_QUERY_MAX_CODEPOINTS": ("2048", 1, 8192),
-    "KG_QUERY_MAX_SPANS": ("32", 1, 128), "KG_GRAPH_OVERALL_TIMEOUT_MS": ("300", 25, 5000), "KG_GRAPH_DIRECT_TIMEOUT_MS": ("125", 10, 5000), "KG_GRAPH_EXTENDED_TIMEOUT_MS": ("125", 10, 5000),
+    "KG_PROJECTION_MAX_LAG_SECONDS": ("300", 1, 86400), "KG_PROJECTION_TIMEOUT_MS": ("5000", 100, 60000), "KG_QUERY_EXTRACTOR_TIMEOUT_MS": ("75", 10, 5000), "KG_QUERY_MAX_BYTES": ("4096", 1, 16384), "KG_QUERY_MAX_CODEPOINTS": ("2048", 1, 8192),
+    "KG_QUERY_MAX_SPANS": ("32", 1, 128), "KG_GRAPH_OVERALL_TIMEOUT_MS": ("300", 25, 20000), "KG_GRAPH_DIRECT_TIMEOUT_MS": ("125", 10, 20000), "KG_GRAPH_EXTENDED_TIMEOUT_MS": ("125", 10, 20000),
     "KG_GRAPH_DIRECT_MAX_SEEDS": ("32", 1, 64), "KG_GRAPH_DIRECT_MAX_DEPTH": ("2", 1, 2), "KG_GRAPH_DIRECT_MAX_NODES": ("200", 1, 200), "KG_GRAPH_DIRECT_MAX_EDGES": ("1000", 1, 1000),
     "KG_GRAPH_DIRECT_MAX_CANDIDATES": ("20", 1, 20), "KG_GRAPH_EXTENDED_MAX_SEEDS": ("64", 1, 64), "KG_GRAPH_EXTENDED_MAX_DEPTH": ("2", 1, 2), "KG_GRAPH_EXTENDED_MAX_NODES": ("200", 1, 200),
     "KG_GRAPH_EXTENDED_MAX_EDGES": ("1000", 1, 1000), "KG_GRAPH_EXTENDED_MAX_CANDIDATES": ("20", 1, 20),
@@ -93,7 +96,7 @@ _TEXT_DEFAULTS = {
     "KG_PROJECTION_POSTGRES_SOURCE_DSN": "", "KG_PROJECTION_POSTGRES_STATE_DSN": "", "KG_PROJECTION_QUEUE": "knowledge_graph_projection", "KG_PROJECTION_SCHEMA_VERSION": "collection-graph-v1",
     "KG_PROJECTION_FORMAT_VERSION": "projection-v1", "KG_PROJECTION_IDENTIFIER_HMAC_KEY": "", "KG_PROJECTION_IDENTIFIER_KEY_VERSION": "", "KG_QUERY_EXTRACTOR_URL": "",
     "KG_QUERY_EXTRACTOR_BEARER_TOKEN": "", "KG_QUERY_EXTRACTOR_MODEL": QUERY_EXTRACTOR_MODEL, "KG_QUERY_EXTRACTOR_MODEL_REVISION": QUERY_EXTRACTOR_MODEL_REVISION, "KG_QUERY_EXTRACTOR_BUILD_HASH": "",
-    "KG_QUERY_EXTRACTOR_EXPECTED_SCHEMA_VERSION": QUERY_SCHEMA_VERSION, "KG_QUERY_EXTRACTOR_EXPECTED_SCHEMA_CHECKSUM": "", "KG_GRAPH_EVAL_PARITY_BACKEND": "postgres", "KG_PPR_RESTART_MODE": "fixed",
+    "KG_QUERY_EXTRACTOR_EXPECTED_SCHEMA_VERSION": QUERY_SCHEMA_VERSION, "KG_QUERY_EXTRACTOR_EXPECTED_SCHEMA_CHECKSUM": "", "KG_GRAPH_EVAL_PARITY_BACKEND": "postgres", "KG_PPR_RESTART_MODE": "fixed", "KG_GRAPH_REMEDIATION_MODE": "legacy",
 }
 # fmt: on
 _ALLOWED_KEYS = (
@@ -196,11 +199,9 @@ def _postgres_identity(key: str, value: str) -> tuple[str, str, int, str]:
         raise _error(key, "must contain a canonical host and database")
     return username, host_identity[0], host_identity[1], database
 def _require(settings: HybridRetrievalSettings, keys: str) -> None:
-    for required_key in keys.split():
-        if not getattr(settings, required_key[3:].lower()):
-            raise _error(required_key, "is required for the enabled path")
+    _modes.require_graph_settings(settings, keys, _error)
 def _validate_settings(settings: HybridRetrievalSettings) -> None:
-    if settings.ppr_restart_mode not in ("fixed", "shadow", "adaptive"): raise _error("KG_PPR_RESTART_MODE", "selects an unsupported mode")
+    _modes.validate_graph_modes(settings, _error)
     if settings.graph_topology_backend != "memgraph":
         raise _error("KG_GRAPH_TOPOLOGY_BACKEND", "must be memgraph in production")
     fixed = {"KG_GRAPH_ALGORITHM": "ppr_projected_v1", "KG_PROJECTION_SCHEMA_VERSION": "collection-graph-v1", "KG_PROJECTION_FORMAT_VERSION": "projection-v1", "KG_GRAPH_EVAL_PARITY_BACKEND": "postgres"}
@@ -297,4 +298,3 @@ def select_evaluation_topology_backend(settings: HybridRetrievalSettings, *, cap
     if type(settings) is not HybridRetrievalSettings or settings.graph_eval_parity_backend != "postgres":
         raise HybridRetrievalConfigError("evaluation backend must be postgres")
     return "postgres"
-# fmt: on

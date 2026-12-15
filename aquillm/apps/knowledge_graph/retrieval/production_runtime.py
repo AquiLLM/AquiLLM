@@ -50,7 +50,6 @@ from .ready_materialization import materialize_selected_ready_chunks
 from .ready_scope_repository import load_selected_ready_scope
 from .topology.contracts import HybridBranchKind
 
-
 class ProductionHybridBranchRuntime:
     def __init__(
         self,
@@ -77,6 +76,32 @@ class ProductionHybridBranchRuntime:
     def _exact_request(self, authorization, settings) -> None:
         if authorization is not self.authorization or settings is not self.settings:
             raise ValueError("runtime request binding changed")
+
+    def run_v2(
+        self,
+        *,
+        query,
+        authorization,
+        representation_snapshot,
+        budget,
+        settings,
+        deadline,
+        baseline=None,
+        requested_document_ids=None,
+    ):
+        from .graph_runtime_v2 import run_bound_graph_v2
+
+        return run_bound_graph_v2(
+            query=query,
+            runtime=self,
+            authorization=authorization,
+            representation_snapshot=representation_snapshot,
+            budget=budget,
+            settings=settings,
+            deadline=deadline,
+            baseline=baseline,
+            requested_document_ids=requested_document_ids,
+        )
 
     def prepare_shared(self, *, authorization, settings, deadline):
         self._exact_request(authorization, settings)
@@ -126,8 +151,10 @@ class ProductionHybridBranchRuntime:
         )
         return QueryExtractorClient(client_settings)
 
-    def _direct_seeds(self, *, query, scope, deadline):
-        return prepare_direct_seeds(self, query=query, scope=scope, deadline=deadline)
+    def _direct_seeds(self, *, query, scope, deadline, read_budget=None):
+        return prepare_direct_seeds(
+            self, query=query, scope=scope, deadline=deadline, read_budget=read_budget
+        )
 
     def run_direct(self, *, query, shared, authorization, settings, deadline):
         self._exact_request(authorization, settings)
@@ -267,5 +294,7 @@ class ProductionHybridBranchRuntime:
                 authorization=authorization,
             )
 
-
+_NATIVE_GRAPH_RUN_V2 = ProductionHybridBranchRuntime.run_v2
 __all__ = ["ProductionHybridBranchRuntime", "graph_candidates"]
+
+_NATIVE_METADATA_RUNTIME_METHODS = tuple((n, getattr(ProductionHybridBranchRuntime, n)) for n in ("_direct_seeds", "_extractor"))

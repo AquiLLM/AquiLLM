@@ -6,6 +6,8 @@ from contextvars import ContextVar, copy_context
 from dataclasses import dataclass
 from os import getenv
 
+from lib.llm.answer_publication import AnswerPublicationContextV1
+
 _TURN = ContextVar("llm_turn_context", default=None)
 _IN_HANDOFF = ContextVar("llm_in_evidence_handoff", default=False)
 
@@ -17,6 +19,9 @@ class TurnContext:
     policy: object = None
     max_func_calls: int = 0
     worker_cleanup: object = None
+    answer_publication: AnswerPublicationContextV1 | None = None
+    initial_source_limit: int | None = None
+    retrieval_preparation: object = None
 
 
 def current_turn():
@@ -38,6 +43,10 @@ def bind_turn(state):
     try:
         yield state
     finally:
+        if state.answer_publication is not None:
+            close = getattr(state.answer_publication, "close", None)
+            if close:
+                close()
         _TURN.reset(token)
 
 
@@ -69,12 +78,19 @@ def is_retrieval_tool(name):
     }
 
 
+def configured_tool_timeout(*, retrieval=False):
+    """Configured cap, independent of a particular turn's remaining allowance."""
+    maximum = 30.0 if retrieval else 10.0
+    return min(maximum, max(0.001, float(getenv("TOOL_CALL_TIMEOUT_SECONDS", "10"))))
+
+
 def tool_timeout(name=None, *, retrieval=False):
-    seconds = min(10.0, max(0.001, float(getenv("TOOL_CALL_TIMEOUT_SECONDS", "10"))))
     state = current_turn()
+    bounded_retrieval = state is not None and (retrieval or is_retrieval_tool(name))
+    seconds = configured_tool_timeout(retrieval=bounded_retrieval)
     return (
         min(seconds, state.budget.remaining_ms() / 1000)
-        if state and (retrieval or is_retrieval_tool(name))
+        if bounded_retrieval
         else seconds
     )
 
@@ -87,16 +103,38 @@ async def call_tool_async(llm, message):
     from lib.retrieval.operation import operation_scope
 
     state = current_turn()
+    timeout = tool_timeout(message.tool_call_name)
+    if state and is_retrieval_tool(message.tool_call_name) and timeout <= 0:
+        from lib.llm.types.messages import ToolMessage
+
+        return ToolMessage(
+            tool_name=message.tool_call_name,
+            for_whom="assistant",
+            content="Retrieval deadline exhausted; available evidence may be partial.",
+            arguments=message.tool_call_input or {},
+            result_dict={"result": [], "retrieval_status": "context_limited"},
+        )
     try:
         with (
-            operation_scope(state.budget)
+            operation_scope(
+                state.budget,
+                source_limit=state.initial_source_limit
+                if state.budget.actions_used == 0 else None,
+            )
             if state and is_retrieval_tool(message.tool_call_name)
             else nullcontext()
         ):
-            return await asyncio.wait_for(
-                asyncio.to_thread(llm.call_tool, message),
-                tool_timeout(message.tool_call_name),
-            )
+            with (state.retrieval_preparation(message)
+                  if state and state.retrieval_preparation and is_retrieval_tool(message.tool_call_name)
+                  else nullcontext(None)) as accept:
+                result = await asyncio.wait_for(
+                    asyncio.to_thread(llm.call_tool, message),
+                    timeout,
+                )
+                if accept is not None:
+                    check_turn_active()
+                    accept(result)
+                return result
     except asyncio.CancelledError:
         if state:
             state.budget.close("cancelled")
@@ -135,6 +173,8 @@ async def evidence_handoff(llm, conversation, max_tokens, stream_func):
     if state is None or state.handoff is None or _IN_HANDOFF.get():
         return None
     if not conversation.messages or not isinstance(conversation[-1], ToolMessage):
+        return None
+    if conversation[-1].for_whom != "assistant":
         return None
     check_turn_active()
     token = _IN_HANDOFF.set(True)

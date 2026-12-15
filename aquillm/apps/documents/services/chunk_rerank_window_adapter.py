@@ -20,8 +20,31 @@ from .chunk_rerank_score_cache import (
     set_window_result,
     window_cache_key,
 )
-from .chunk_rerank_window_scores import aggregate_window_scores, score_window_plan
+from .chunk_rerank_window_dispatch import score_source_plans
+from .chunk_rerank_window_scores import aggregate_window_scores
 from .chunk_rerank_windows import PreparationStopped, prepare_source_windows
+from .rerank_request_lifetime import rerank_state_for
+
+
+class _ScoringCacheBudget:
+    """Cache I/O stays bounded by the ledger; score pointers use its scoring latch."""
+
+    def __init__(self, state):
+        self.state, self.budget = state, state.budget
+
+    def __getattr__(self, name):
+        return getattr(self.budget, name)
+
+    def can_publish(self):
+        return self.state.can_admit()
+
+    def can_start_optional(self, *args, **kwargs):
+        return self.state.can_admit() and self.budget.can_start_optional(
+            *args, **kwargs
+        )
+
+    def publish(self, callback):
+        return self.state.publish(callback)
 
 
 def unknown_pair_count(query, document):
@@ -44,6 +67,8 @@ def compatible_window_score(scorer, score, query, chunk):
 
 
 class WindowSelectionScorer:
+    """Score stored text, including captions; coverage never includes pixels."""
+
     scoring_kind = "pointwise"
 
     def __init__(
@@ -58,6 +83,10 @@ class WindowSelectionScorer:
         cache_enabled=False,
     ):
         self.provider, self.budget, self.pair_counter = provider, budget, pair_counter
+        self.rerank_state = rerank_state_for(budget) if budget is not None else None
+        self._cache_budget = (
+            _ScoringCacheBudget(self.rerank_state) if self.rerank_state else None
+        )
         self.clock = clock
         self.cache_enabled = cache_enabled
         self.deadline = (
@@ -66,7 +95,7 @@ class WindowSelectionScorer:
             else clock() + (budget.remaining_ms() / 1000 if budget is not None else 0)
         )
         self.scorer_fingerprint = fingerprint_text(
-            "window-max-v1:"
+            "window-max-v1:text-content-v1:"
             + (scorer_identity or getattr(provider, "scorer_fingerprint", "unknown"))
             + ":"
             + getattr(pair_counter, "identity", "unknown")
@@ -88,14 +117,11 @@ class WindowSelectionScorer:
         revision = getattr(chunk, "source_revision", "")
         key = (query, source, revision)
         if key not in self._plans:
-            counter = self.pair_counter
-            if getattr(chunk, "modality", "text") == "image":
-                counter = unknown_pair_count
             self._plans[key] = replace(
                 prepare_source_windows(
                     query,
                     source,
-                    pair_counter=counter,
+                    pair_counter=self.pair_counter,
                     budget=self.budget,
                     deadline=self.deadline,
                     clock=self.clock,
@@ -107,8 +133,41 @@ class WindowSelectionScorer:
     def _preparation_open(self):
         if self.clock() >= self.deadline:
             return False
-        ledger_open = self.budget is None or self.budget.can_publish()
+        ledger_open = self.rerank_state is None or self.rerank_state.can_admit()
         return ledger_open and self.clock() < self.deadline
+
+    def cached_score(self, query, row):
+        """Pin a validated zero-transport hit for admission and later dispatch."""
+        plan = self.plan(query, row)
+        key = (plan.fingerprint, getattr(row, "source_revision", ""))
+        cached = self._scores.get(key)
+        if cached is None and self.cache_enabled:
+            hit = get_window_result(
+                window_cache_key(self.scorer_fingerprint, plan.fingerprint),
+                budget=self._cache_budget,
+            )
+            if hit is not None:
+                try:
+                    validate_score_set(
+                        hit,
+                        authorized_identities=(score_identity_for_chunk(
+                            row, effective_pair_fingerprint=plan.fingerprint,
+                        ),),
+                        expected_query_fingerprint=fingerprint_text(query),
+                        expected_scorer_fingerprint=self.scorer_fingerprint,
+                    )
+                    if (
+                        hit.status == "complete" and hit.candidate_order == (row.pk,)
+                        and compatible_window_score(self, hit.scores[0], query, row)
+                    ):
+                        cached = hit.scores[0]
+                except (ValueError, TypeError):
+                    pass
+        if cached is None or not self._preparation_open():
+            return None
+        return cached if self.rerank_state.publish(
+            lambda: self._scores.__setitem__(key, cached)
+        ) else None
 
     def score_windows(self, query, chunks, *, phase="final", on_submit=None):
         if self.budget is not None:
@@ -134,10 +193,12 @@ class WindowSelectionScorer:
 
         if (
             self.budget is None
+            or self.provider is None
+            or self.pair_counter is unknown_pair_count
             or len(rows) > 45
             or len(set(order)) != len(order)
             or self.clock() >= self.deadline
-            or not self.budget.can_publish()
+            or not self.rerank_state.can_admit()
         ):
             return envelope()
         plans = []
@@ -156,52 +217,38 @@ class WindowSelectionScorer:
                 for row, plan in zip(rows, plans)
             )
         )
-        scores = []
+        slots = []
         for row, plan in zip(rows, plans):
-            if self.clock() >= self.deadline or not self.budget.can_publish():
+            if self.clock() >= self.deadline or not self.rerank_state.can_admit():
                 return envelope()
             key = (plan.fingerprint, getattr(row, "source_revision", ""))
-            cached = self._scores.get(key)
             cache_key = window_cache_key(self.scorer_fingerprint, plan.fingerprint)
-            if cached is None and self.cache_enabled:
-                envelope_hit = get_window_result(cache_key, budget=self.budget)
-                if envelope_hit is not None:
-                    try:
-                        validate_score_set(
-                            envelope_hit,
-                            authorized_identities=(
-                                score_identity_for_chunk(
-                                    row, effective_pair_fingerprint=plan.fingerprint
-                                ),
-                            ),
-                            expected_query_fingerprint=fingerprint_text(query),
-                            expected_scorer_fingerprint=self.scorer_fingerprint,
-                        )
-                        if (
-                            envelope_hit.status == "complete"
-                            and envelope_hit.candidate_order == (row.pk,)
-                            and compatible_window_score(
-                                self, envelope_hit.scores[0], query, row
-                            )
-                        ):
-                            cached = envelope_hit.scores[0]
-                    except (ValueError, TypeError):
-                        pass
-            if cached is not None:
-                scores.append(cached)
-                continue
-            if self.provider is None:
+            try:
+                cached = self.cached_score(query, row)
+            except PreparationStopped:
                 return envelope()
-            result = score_window_plan(
-                plan,
-                scorer=self.provider,
-                budget=self.budget,
-                phase=phase,
-                timeout_seconds=max(0, self.deadline - self.clock()),
-                clock=self.clock,
-            )
-            if on_submit:
-                on_submit(result.attempted_pairs)
+            slots.append((row, plan, key, cache_key, cached))
+        results = score_source_plans(
+            {i: slot[1] for i, slot in enumerate(slots) if slot[4] is None},
+            provider=self.provider,
+            budget=self.budget,
+            state=self.rerank_state,
+            phase=phase,
+            deadline=self.deadline,
+            clock=self.clock,
+            on_submit=on_submit,
+        )
+        if results is None:
+            return envelope()
+        scores = []
+        for i, (row, plan, key, cache_key, cached) in enumerate(slots):
+            if self.clock() >= self.deadline or not self.rerank_state.can_admit():
+                return envelope()
+            if cached is not None:
+                if not self.rerank_state.publish(lambda: scores.append(cached)):
+                    return envelope()
+                continue
+            result = results[i]
             aggregate = aggregate_window_scores(result)
             if aggregate.prepared_input_scoring_coverage != "complete":
                 return envelope()
@@ -220,7 +267,9 @@ class WindowSelectionScorer:
                 aggregate.value,
                 coverage,
             )
-            if not self.budget.publish(lambda: self._scores.__setitem__(key, score)):
+            if not self.rerank_state.publish(
+                lambda: self._scores.__setitem__(key, score)
+            ):
                 return envelope()
             if self.cache_enabled:
                 single = RerankScoreSet(
@@ -235,8 +284,8 @@ class WindowSelectionScorer:
                     (row.pk,),
                     (score,),
                 )
-                set_window_result(cache_key, single, budget=self.budget)
+                set_window_result(cache_key, single, budget=self._cache_budget)
             scores.append(score)
         published = []
-        self.budget.publish(lambda: published.append(envelope(scores)))
+        self.rerank_state.publish(lambda: published.append(envelope(scores)))
         return published[0] if published else envelope()

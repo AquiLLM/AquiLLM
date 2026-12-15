@@ -7,6 +7,7 @@ import pytest
 from channels.db import database_sync_to_async
 
 from lib.llm.turn_context import TurnContext, bind_turn, call_tool_async
+from lib.llm.types.tools import ToolChoice
 from lib.retrieval.turn_budget import TurnBudget, TurnLimits
 
 
@@ -59,7 +60,7 @@ async def test_targeted_action_keeps_stricter_tool_timeout_and_fences_late_resul
         try:
             done, _ = await asyncio.wait({task}, timeout=0.3)
             assert task in done, "refinement exceeded the stricter tool timeout"
-            assert task.result().stop_reason == "partial_unknown"
+            assert task.result().stop_reason == "acquisition_timeout"
         finally:
             released.set()
             await task
@@ -90,6 +91,7 @@ async def test_non_source_tool_after_retrieval_expiry_keeps_original_policy(canc
         content="",
         stop_reason="tool_use",
         tools=[calculator],
+        tool_choice=ToolChoice(type="auto"),
         tool_call_id="local",
         tool_call_name="calculator",
         tool_call_input={},

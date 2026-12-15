@@ -51,14 +51,29 @@ def _source_failure(error):
 
 
 def _prepare_extended_branch(
-    runtime, *, query, baseline, shared, authorization, settings, deadline, with_policy
+    runtime,
+    *,
+    query,
+    baseline,
+    shared,
+    authorization,
+    settings,
+    deadline,
+    with_policy,
+    read_budget=None,
+    seed_validation=None,
 ):
     runtime._exact_request(authorization, settings)
     scope = runtime._shared_scope(shared)
     if settings.graph_extended_enabled is not True:
         return ExtendedBranchFailureReason.EXTENDED_NO_SEEDS
     graph_seeds = getattr(baseline, "graph_seeds", None)
-    candidates = getattr(baseline, "baseline_candidates", None)
+    from apps.documents.services.graph_admission_seeds import native_seed_rows
+
+    metadata = (seed_validation.rows(baseline, authorization=authorization, settings=settings)
+                if seed_validation is not None and baseline is not None
+                else native_seed_rows(baseline, authorization=authorization, settings=settings))
+    candidates = metadata if metadata is not None else getattr(baseline, "baseline_candidates", None)
     if (
         type(graph_seeds) is not tuple
         or type(candidates) is not tuple
@@ -108,13 +123,16 @@ def _prepare_extended_branch(
             with graph_stage(
                 branch="extended", stage="entity_resolution", clock=runtime.clock
             ):
-                by_chunk = repository.load_seed_identities(
-                    authority=authority,
-                    chunks=chunks,
-                    authorization=authorization,
-                    codec=runtime.codec,
-                    max_rows=_MAX_SEED_SOURCE_ROWS_PER_PROJECTION,
-                )
+                by_chunk = seed_validation.identities(authority, chunks) if seed_validation is not None else None
+                if by_chunk is None:
+                    by_chunk = repository.load_seed_identities(
+                        authority=authority,
+                        chunks=chunks,
+                        authorization=authorization,
+                        codec=runtime.codec,
+                        max_rows=_MAX_SEED_SOURCE_ROWS_PER_PROJECTION,
+                        **({"read_budget": read_budget} if read_budget is not None else {}),
+                    )
             if set(by_chunk) - {pk for pk, _ in chunks}:
                 raise ValueError("extended source returned unrelated chunks")
         except Exception as error:
@@ -156,7 +174,14 @@ def _prepare_extended_branch(
 
 
 def prepare_extended_branch(
-    runtime, *, baseline, shared, authorization, settings, deadline
+    runtime,
+    *,
+    baseline,
+    shared,
+    authorization,
+    settings,
+    deadline,
+    read_budget=None,
 ):
     return _prepare_extended_branch(
         runtime,
@@ -167,6 +192,7 @@ def prepare_extended_branch(
         settings=settings,
         deadline=deadline,
         with_policy=False,
+        read_budget=read_budget,
     )
 
 

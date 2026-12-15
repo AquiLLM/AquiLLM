@@ -1,6 +1,5 @@
 # ruff: noqa: E501
 """Fail-closed contracts for hybrid graph retrieval configuration."""
-
 from __future__ import annotations
 
 import dataclasses
@@ -16,6 +15,8 @@ from lib.knowledge_graph import retrieval_config as config
 # fmt: off
 DEFAULTS: dict[str, object] = {
     "memgraph_projection_enabled": False,
+    "membership_certificate_enabled": False,
+    "membership_certificate_issuance_enabled": False,
     "memgraph_traversal_enabled": False,
     "graph_direct_enabled": False,
     "graph_extended_enabled": False,
@@ -39,6 +40,7 @@ DEFAULTS: dict[str, object] = {
     "projection_retention": 2,
     "projection_max_lag_seconds": 300,
     "projection_timeout_ms": 5000,
+    "projection_job_timeout_ms": 300000,
     "query_extractor_url": "",
     "query_extractor_bearer_token": "",
     "query_extractor_model": "fastino/gliner2-base-v1",
@@ -67,6 +69,7 @@ DEFAULTS: dict[str, object] = {
     "direct_min_similarity": 0.80,
     "direct_winner_margin": 0.05,
     "graph_eval_parity_backend": "postgres", "ppr_restart_mode": "fixed",
+    "graph_remediation_mode": "legacy",
 }
 INT_LIMITS = {
     "KG_PROJECTION_BATCH_SIZE": (1, 5000),
@@ -74,7 +77,7 @@ INT_LIMITS = {
     "KG_PROJECTION_MAX_ATTEMPTS": (1, 20),
     "KG_PROJECTION_RETENTION": (1, 50),
     "KG_PROJECTION_MAX_LAG_SECONDS": (1, 86400),
-    "KG_QUERY_EXTRACTOR_TIMEOUT_MS": (10, 1000),
+    "KG_QUERY_EXTRACTOR_TIMEOUT_MS": (10, 5000),
     "KG_QUERY_MAX_BYTES": (1, 16384),
     "KG_QUERY_MAX_CODEPOINTS": (1, 8192),
     "KG_QUERY_MAX_SPANS": (1, 128),
@@ -295,4 +298,3 @@ def test_projection_dsn_accepts_percent_encoded_reserved_passwords(password: str
 def test_projection_dsn_password_structure_and_controls_fail_closed(dsn: str) -> None:
     with pytest.raises(config.HybridRetrievalConfigError, match="KG_PROJECTION_POSTGRES_SOURCE_DSN"):
         config.load_hybrid_retrieval_settings({**_projection(), "KG_PROJECTION_POSTGRES_SOURCE_DSN": dsn})
-# fmt: on

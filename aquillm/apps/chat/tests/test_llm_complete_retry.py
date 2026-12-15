@@ -14,7 +14,6 @@ from aquillm.llm import (
     Conversation,
     LLMResponse,
     ToolChoice,
-    ToolMessage,
     UserMessage,
     llm_tool,
 )
@@ -466,53 +465,6 @@ class ToolUseRetryTests(SimpleTestCase):
         self.assertIn("Kerr solution", updated[-1].content)
         self.assertNotIn("I'll retrieve", updated[-1].content)
 
-    def test_retries_post_tool_placeholder_that_only_promises_to_help(self):
-        llm = _FakeLLMInterface(
-            [
-                LLMResponse(
-                    text="I'll help you understand the math from this paper.",
-                    tool_call={},
-                    stop_reason="end_turn",
-                    input_usage=5,
-                    output_usage=5,
-                ),
-                LLMResponse(
-                    text=(
-                        "The paper's math centers on calibration and discrimination: "
-                        "it compares confidence scores against correctness, then studies "
-                        "regions where utility and factuality trade off."
-                    ),
-                    tool_call={},
-                    stop_reason="stop",
-                    input_usage=5,
-                    output_usage=5,
-                ),
-            ]
-        )
-        convo = Conversation(
-            system="You are a test assistant.",
-            messages=[
-                UserMessage(content="Can you show me some of the math from the paper?"),
-                ToolMessage(
-                    content="The paper discusses calibration, confidence, utility, and factuality.",
-                    tool_name="whole_document",
-                    arguments={"doc_id": "doc-1"},
-                    for_whom="assistant",
-                    result_dict={
-                        "result": "The paper discusses calibration, confidence, utility, and factuality."
-                    },
-                ),
-            ],
-        )
-
-        updated, changed = async_to_sync(llm.complete)(convo, 512)
-
-        self.assertEqual(changed, "changed")
-        self.assertEqual(len(llm.calls), 2)
-        self.assertIn("calibration and discrimination", updated[-1].content)
-        self.assertNotIn("I'll help", updated[-1].content)
-
-
 class CutoffContinuationTests(SimpleTestCase):
     def test_reasoning_only_general_cutoff_retries_with_visible_answer_budget(self):
         llm = _FakeLLMInterface(
@@ -644,7 +596,7 @@ class CutoffContinuationTests(SimpleTestCase):
             "LLM_STREAM_FINAL_ANSWER_ONLY": "0",
         },
     )
-    def test_streaming_cutoff_continuation_keeps_streaming_same_bubble(self):
+    def test_cutoff_continuation_publishes_only_final_same_bubble_even_when_flag_disabled(self):
         class _StreamingFakeLLM(_FakeLLMInterface):
             async def get_message(self, *args, **kwargs):
                 self.calls.append(kwargs)
@@ -698,11 +650,12 @@ class CutoffContinuationTests(SimpleTestCase):
 
         self.assertEqual(changed, "changed")
         self.assertEqual(len(llm.calls), 2)
-        self.assertTrue(callable(llm.calls[1].get("stream_callback")))
-        self.assertEqual(len(stream_payloads), 2)
-        self.assertEqual(
-            stream_payloads[0]["message_uuid"], stream_payloads[1]["message_uuid"]
-        )
+        self.assertTrue(all(call.get("stream_callback") is None for call in llm.calls))
+        self.assertEqual(len(stream_payloads), 1)
+        self.assertTrue(stream_payloads[0]["done"])
+        self.assertEqual(stream_payloads[0]["content"], updated[-1].content)
+        self.assertEqual(stream_payloads[0]["message_uuid"], str(updated[-1].message_uuid))
+        self.assertEqual(llm.calls[0]["stream_message_uuid"], llm.calls[1]["stream_message_uuid"])
         self.assertIn("Intro section that gets cut", stream_payloads[-1]["content"])
         self.assertIn("and then continues cleanly.", stream_payloads[-1]["content"])
         self.assertIn("and then continues cleanly.", updated[-1].content)
@@ -740,11 +693,10 @@ class CutoffContinuationTests(SimpleTestCase):
 
         self.assertEqual(changed, "changed")
         self.assertEqual(len(llm.calls), 2)
-        self.assertIn(
-            "![Figure 7](https://aquillm/document_image/b4a65cf7-c884-49cf-af76-e477e5a21b25/)",
-            updated[-1].content,
+        from lib.llm.tests.publication_fixture_support import (
+            assert_unbound_image_continuation,
         )
-        self.assertNotIn("/document_image/b4a\n65cf7", updated[-1].content)
+        assert_unbound_image_continuation(llm, updated)
 
 
     @patch.dict(

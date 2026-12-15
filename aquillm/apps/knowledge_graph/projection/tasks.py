@@ -8,6 +8,7 @@ from django.conf import settings as django_settings
 from django.utils import timezone
 
 from . import maintenance
+from . import publication
 from .memgraph_driver import MemgraphDriverError
 from .outbox import publish_projection_outbox
 from .reconciler import (
@@ -17,6 +18,8 @@ from .reconciler import (
 )
 from .runtime import ProjectionDatabaseAliases, load_projection_runtime_settings
 from .worker import project_generation
+# Register the dedicated job in workers before any producer dispatches it.
+from .membership_certificate_tasks import dispatch_membership_certificate
 
 _TRANSIENT = (ConnectionError, TimeoutError)
 _TASK_SETTINGS = load_projection_runtime_settings()
@@ -56,6 +59,7 @@ def _uuid(value: object) -> UUID:
     name="apps.knowledge_graph.projection.tasks.project_knowledge_graph_projection",
     max_retries=_TASK_MAX_RETRIES,
     queue=_TASK_QUEUE,
+    priority=0,
     acks_late=True,
     reject_on_worker_lost=True,
 )
@@ -68,6 +72,13 @@ def project_knowledge_graph_projection(self, projection_id: str):
             lease_owner=f"celery-{self.request.id or uuid4()}",
         ),
     )
+    if outcome.ready:
+        # Separate best effort after project_generation has closed its operation.
+        # This must never reach _run_redacted's staging retry path.
+        try:
+            dispatch_membership_certificate(identifier)
+        except Exception:
+            pass
     return {"ready": outcome.ready, "failure_code": outcome.failure_code}
 
 
@@ -101,7 +112,9 @@ def reconcile_knowledge_graph_projections(
         }
     from .reconciler import _collection, _size
 
-    size = min(_size(size, "page_size"), maintenance.MAX_ARTIFACTS)
+    size = _size(size, "page_size")
+    audit_size = min(size, maintenance.MAX_ARTIFACTS)
+    publication_limit = min(size, maintenance.MAX_OUTBOX_PUBLICATIONS)
     _collection(collection_id)
     if type(dry_run) is not bool:
         raise TypeError("dry_run must be exact")
@@ -136,7 +149,9 @@ def reconcile_knowledge_graph_projections(
     def flush():
         try:
             summary = publish_projection_outbox(
-                limit=size, now=timezone.now(), using=ProjectionDatabaseAliases().state
+                limit=publication_limit,
+                now=timezone.now(),
+                using=ProjectionDatabaseAliases().state,
             )
             result["published_count"] += summary.published_count
             result["failure_count"] += summary.failed_count
@@ -144,12 +159,13 @@ def reconcile_knowledge_graph_projections(
             result["failure_count"] += 1
             result["failure_code"] = "maintenance_outbox_unavailable"
 
-    flush()
+    if monotonic() < deadline:
+        flush()
     try:
         if monotonic() < deadline:
             summary = reconcile_projection_batch(
                 after_id=admission.cursor,
-                page_size=size,
+                page_size=audit_size,
                 deadline=deadline,
                 collection_id=collection_id,
                 save_cursor=admission.save_cursor,
@@ -167,9 +183,50 @@ def reconcile_knowledge_graph_projections(
 
 @shared_task(
     bind=True,
+    base=publication.ScheduledReconcileTask,
+    name=publication.SCHEDULED_TASK,
+    queue=_TASK_QUEUE + "-maintenance",
+    priority=9,
+    serializer="json",
+    acks_late=False,
+    reject_on_worker_lost=False,
+    ignore_result=True,
+    max_retries=0,
+    soft_time_limit=100,
+    time_limit=120,
+)
+def scheduled_reconcile_knowledge_graph_projections(self, publication_token: str):
+    """Token-fenced, early-ack global audit; manual requests use the old task."""
+    if publication_token != self.request.id:
+        return None
+    client = None
+    started = False
+    try:
+        client = publication.broker_client(self.app)
+        started = publication.start(client, publication_token, app=self.app)
+    except Exception:
+        publication.logger.warning("obs.kg.scheduled_reconcile_coordination_unavailable")
+    if not started:
+        if client is not None:
+            client.close()
+        return None
+    try:
+        return reconcile_knowledge_graph_projections.run()
+    finally:
+        try:
+            publication.finish(client, publication_token, app=self.app)
+        except Exception:
+            publication.logger.warning("obs.kg.scheduled_reconcile_release_unavailable")
+        finally:
+            client.close()
+
+
+@shared_task(
+    bind=True,
     name="apps.knowledge_graph.projection.tasks.prune_knowledge_graph_projection",
     max_retries=_TASK_MAX_RETRIES,
     queue=_TASK_QUEUE,
+    priority=0,
     acks_late=True,
 )
 def prune_knowledge_graph_projection(
@@ -203,4 +260,5 @@ __all__ = [
     "project_knowledge_graph_projection",
     "prune_knowledge_graph_projection",
     "reconcile_knowledge_graph_projections",
+    "scheduled_reconcile_knowledge_graph_projections",
 ]

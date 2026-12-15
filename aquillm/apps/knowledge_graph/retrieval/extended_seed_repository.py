@@ -7,13 +7,33 @@ from apps.collections.services.retrieval_authorization import (
 )
 from apps.knowledge_graph.projection.identifiers import ProjectionIdentifierDomain
 
+from .extended_seed_authority import _authority_query
+from .graph_seed_reads_v2 import seed_query_rows
+
 
 class ExtendedSeedRepository:
     def __init__(self, *, using="projection_source"):
         self.using = using
 
+    def _load_seed_identities_batch(self, **kwargs):
+        from .closed_seed_projection_batch import load_seed_identities_batch
+
+        return load_seed_identities_batch(self, **kwargs)
+
+    def _load_native_closed_seed_identities_batch(self, *, owner, **kwargs):
+        from .closed_seed_projection_batch import load_native_closed_seed_identities_batch
+
+        return load_native_closed_seed_identities_batch(self, owner=owner, **kwargs)
+
     def load_seed_identities(
-        self, *, authority, chunks, authorization, codec, max_rows
+        self,
+        *,
+        authority,
+        chunks,
+        authorization,
+        codec,
+        max_rows,
+        read_budget=None,
     ):
         if not 1 <= max_rows <= 4999 or not 1 <= len(chunks) <= 128:
             raise ValueError("extended seed lookup exceeds its hard cap")
@@ -30,20 +50,41 @@ class ExtendedSeedRepository:
                 authority.collection_id not in current.collection_ids
                 or not set(requested.values()).issubset(current.document_ids)
                 or not set(requested.values()).issubset(documents)
-                or not _authority_is_current(authority=authority, using=self.using)
+                or not _authority_is_current(
+                    authority=authority, using=self.using, read_budget=read_budget
+                )
             ):
                 raise ValueError("extended seed authority is stale or unauthorized")
 
         validate_authority()
-        if _chunk_documents(chunk_ids=tuple(requested), using=self.using) != requested:
+        if (
+            _chunk_documents(
+                chunk_ids=tuple(requested), using=self.using, read_budget=read_budget
+            )
+            != requested
+        ):
             raise ValueError("extended seed chunk ownership is stale")
+        effective_rows = max_rows
+        if read_budget is not None:
+            effective_rows = min(
+                max_rows, read_budget.max_source_rows - read_budget.source_rows - 1
+            )
+            if effective_rows < 1:
+                from .topology.frontier_contracts_v2 import FrontierBudgetExceeded
+
+                raise FrontierBudgetExceeded("extended seed row allowance exhausted")
         rows = _seed_rows(
             authority=authority,
             chunks=chunks,
             documents=documents,
             using=self.using,
-            limit=max_rows,
+            limit=effective_rows,
+            read_budget=read_budget,
         )
+        if read_budget is not None and len(rows) > effective_rows:
+            from .topology.frontier_contracts_v2 import FrontierBudgetExceeded
+
+            raise FrontierBudgetExceeded("extended seed row sentinel reached")
         if len(rows) > max_rows:
             raise ValueError("extended seed result exceeds its hard cap")
         result = {chunk_id: set() for chunk_id in requested}
@@ -75,53 +116,32 @@ class ExtendedSeedRepository:
         return result
 
 
-def _authority_is_current(*, authority, using):
-    from apps.knowledge_graph.models import CollectionGraphProjection
+_NATIVE_BATCH_METHODS = tuple((name, getattr(ExtendedSeedRepository, name)) for name in (
+    "__init__", "_load_seed_identities_batch", "_load_native_closed_seed_identities_batch",
+))
 
+
+def _authority_is_current(*, authority, using, read_budget=None):
+    query = _authority_query(authority=authority, using=using)
     return (
-        CollectionGraphProjection.objects.using(using)
-        .filter(
-            pk=authority.projection_id,
-            generation_key=authority.generation_id,
-            state="ready",
-            collection_id=authority.collection_id,
-            collection_pk_snapshot=authority.collection_id,
-            artifact_id=authority.artifact_id,
-            artifact_pk_snapshot=authority.artifact_id,
-            graph_checksum=authority.graph_checksum,
-            private_mapping_checksum=authority.private_mapping_checksum,
-            schema_version=authority.schema_version,
-            projection_version=authority.projection_version,
-            identifier_key_version=authority.identifier_key_version,
-            membership_epoch=authority.membership_epoch,
-            membership_checksum=authority.membership_checksum,
-            collection__graph_membership_state__active_artifact_id=authority.artifact_id,
-            collection__graph_membership_state__registry_epoch=authority.membership_epoch,
-            collection__graph_membership_state__membership_checksum=authority.membership_checksum,
-            collection__graph_membership_state__resolver_version=authority.resolver_version,
-            collection__graph_membership_state__resolution_config_checksum=authority.resolution_config_checksum,
-            artifact__status="active",
-            artifact__evaluation_only=False,
-            artifact__scope_type="collection",
-            artifact__scope_id=str(authority.collection_id),
-            artifact__collection_scope_id=authority.collection_id,
-            artifact__ontology_version=authority.ontology_version,
-            artifact__ontology_checksum=authority.ontology_checksum,
-            artifact__resolver_version=authority.resolver_version,
-            artifact__resolution_config_checksum=authority.resolution_config_checksum,
-            artifact__embedding_model_signature=authority.embedding_model_signature,
-        )
-        .exists()
+        query.exists()
+        if read_budget is None
+        else bool(seed_query_rows(query.values_list("pk", flat=True), maximum=1, budget=read_budget))
     )
 
 
-def _chunk_documents(*, chunk_ids, using):
+def _chunk_documents(*, chunk_ids, using, read_budget=None):
     from apps.documents.models import TextChunk
 
-    return dict(
+    query = (
         TextChunk.objects.using(using)
         .filter(pk__in=chunk_ids)
         .values_list("pk", "doc_id")
+    )
+    return (
+        dict(query)
+        if read_budget is None
+        else dict(seed_query_rows(query, maximum=len(chunk_ids), budget=read_budget))
     )
 
 
@@ -216,12 +236,23 @@ def _seed_query(*, authority, chunk_id, document_id, document_artifact_id, using
     )
 
 
-def _seed_rows(*, authority, chunks, documents, using, limit):
+def _seed_rows(*, authority, chunks, documents, using, limit, read_budget=None):
+    queries = _seed_queries(authority=authority, chunks=chunks, documents=documents, using=using)
+    combined = (
+        queries[0].union(*queries[1:], all=True) if len(queries) > 1 else queries[0]
+    )
+    return seed_query_rows(
+        combined.order_by("seed_chunk_id", "collection_entity_id", "canonical_id"),
+        maximum=limit + 1, budget=read_budget,
+    )
+
+
+def _seed_queries(*, authority, chunks, documents, using):
     from django.db.models import BigIntegerField, Value
 
     # Each arm retains the exact manifest/mention join and its per-chunk
     # DISTINCT. UNION ALL preserves shared entities in different chunks.
-    queries = tuple(
+    return tuple(
         _seed_query(
             authority=authority,
             chunk_id=chunk_id,
@@ -240,14 +271,4 @@ def _seed_rows(*, authority, chunks, documents, using, limit):
             "automatic_link_count",
         )
         for chunk_id, document_id in chunks
-    )
-    combined = (
-        queries[0].union(*queries[1:], all=True) if len(queries) > 1 else queries[0]
-    )
-    return tuple(
-        combined.order_by(
-            "seed_chunk_id",
-            "collection_entity_id",
-            "canonical_id",
-        )[: limit + 1]
     )

@@ -1,18 +1,21 @@
-"""Build one authorized pool with comparable model scores or whole-pool RRF."""
+"""Build one authorized pool with comparable model or explicitly ranked relevance."""
 
 from __future__ import annotations
 
 from collections.abc import Callable
 from contextlib import nullcontext
 from copy import copy
-from dataclasses import dataclass
 from time import monotonic
 
 from apps.chat.services.rag_retrieval import FusedRetrievalPool
 from apps.chat.services.rag_selection_hydration import hydrate_pool_rows
 from apps.chat.services.rag_selection_inputs import prepare_final_input
-from apps.chat.services.rag_selection_reuse import _reused_scores, retained_scores_match
-from apps.chat.services.rag_selection_types import SelectionCandidate
+from apps.chat.services.rag_selection_relevance import selection_relevance
+from apps.chat.services.rag_selection_reuse import _reused_scores
+from apps.chat.services.rag_selection_types import PreparedSelection, SelectionCandidate
+from apps.chat.services.rag_selection_window_admission import (
+    admit_window_sources,
+)
 from apps.collections.services.retrieval_authorization import (
     RetrievalAuthorizationContext,
 )
@@ -38,25 +41,6 @@ from apps.documents.services.source_deadline import (
 )
 
 
-@dataclass(frozen=True)
-class PreparedSelection:
-    candidates: tuple[SelectionCandidate, ...]
-    score_status: str
-    reused_pairs: int
-    new_pairs: int
-    scoring_duration_ms: float
-    fallback_reason: str | None
-
-
-def _normalize(values: tuple[float, ...]) -> tuple[float, ...]:
-    if not values:
-        return ()
-    low, high = min(values), max(values)
-    if high - low <= 1e-9 * max(1.0, abs(low), abs(high)):
-        return (0.5,) * len(values)
-    return tuple((value - low) / (high - low) for value in values)
-
-
 @bound_source_finalization
 def prepare_selection_candidates(
     *,
@@ -71,7 +55,7 @@ def prepare_selection_candidates(
     turn_budget=None,
     source_mode=False,
     token_ceiling=3500,
-    source_windows=None,
+    source_windows=None, recovery_preflight=None,
 ) -> PreparedSelection:
     """Never widen pool membership or mix model and rank-derived scales."""
     if len(pool.rows) > 45:
@@ -80,6 +64,15 @@ def prepare_selection_candidates(
         deadline = min(
             deadline, clock() + turn_budget.scoring_remaining_ms("final") / 1000
         )
+    if source_mode:
+        from .rag_preparation_dispatch import prepare_ordered_selection
+        ordered = prepare_ordered_selection(prepare_selection_candidates, pool=pool,
+            primary_query=primary_query, authorization=authorization, deadline=deadline,
+            allow_new_scores=allow_new_scores, scorer=scorer, chunk_loader=chunk_loader,
+            clock=clock, turn_budget=turn_budget, source_mode=source_mode,
+            token_ceiling=token_ceiling, source_windows=source_windows, recovery_preflight=recovery_preflight)
+        if ordered is not None:
+            return ordered
 
     def hydrate():
         if source_mode:
@@ -102,7 +95,7 @@ def prepare_selection_candidates(
         item.chunk.pk: (item.source_fingerprint, item.excerpt) for item in first
     }
     used_scorer = scorer
-    if used_scorer is None and allow_new_scores:
+    if used_scorer is None and (allow_new_scores or pool.source_score_sets):
         from apps.documents.services.chunk_rerank_selection_provider import (
             current_selection_scorer,
         )
@@ -118,6 +111,7 @@ def prepare_selection_candidates(
     score_start = clock()
     fallback_reason = None
     final_inputs = {}
+    admitted = first
     if used_scorer is None:
         fallback_reason = "scorer_unavailable"
     elif first:
@@ -152,7 +146,11 @@ def prepare_selection_candidates(
                 scorer=used_scorer,
                 final_inputs=final_inputs if final_inputs else None,
             )
-            missing = tuple(item for item in first if item.chunk.pk not in reused)
+            if allow_new_scores and clock() < deadline:
+                admitted = admit_window_sources(
+                    first, scorer=used_scorer, query=primary_query, reused=reused,
+                )
+            missing = tuple(item for item in admitted if item.chunk.pk not in reused)
             if missing and allow_new_scores and clock() < deadline:
                 # Listwise scores depend on the complete ordered pool.
                 to_score = (
@@ -242,25 +240,13 @@ def prepare_selection_candidates(
         if initial_by_id.get(item.chunk.pk) == (item.source_fingerprint, item.excerpt)
     )
     scores = {**reused, **new_scores}
-    model_complete = (
-        bool(retained)
-        and used_scorer is not None
-        and retained_scores_match(retained, scores, final_inputs)
-        and clock() < deadline
-        and (turn_budget is None or turn_budget.can_publish())
+    relevance, status, fallback_reason, published_scores = selection_relevance(
+        pool=pool, retained=retained, admitted=admitted, scores=scores,
+        final_inputs=final_inputs, scorer=used_scorer,
+        live=clock() < deadline and (turn_budget is None or turn_budget.can_publish()),
+        allow_partial=len(admitted) < len(first), fallback_reason=fallback_reason,
     )
-    if model_complete:
-        relevance = _normalize(tuple(scores[item.chunk.pk].value for item in retained))
-        status = "model"
-    else:
-        by_citation = dict(pool.fused_scores)
-        relevance = _normalize(
-            tuple(
-                by_citation.get(str(item.row.get("citation", item.row.get("ref"))), 0.0)
-                for item in retained
-            )
-        )
-        status = "rank_fallback"
+    if status == "rank_fallback":
         fallback_reason = fallback_reason or (
             "deadline" if clock() >= deadline else "incomplete_scores"
         )
@@ -268,7 +254,10 @@ def prepare_selection_candidates(
         row.get("chunk_id", row.get("i")): rank
         for rank, row in enumerate(pool.rows, start=1)
     }
-    from apps.chat.services.rag_source_hydration import source_candidate_cost
+    from apps.chat.services.rag_source_hydration import (
+        source_candidate_cost,
+        source_start,
+    )
 
     candidates = tuple(
         SelectionCandidate(
@@ -282,6 +271,14 @@ def prepare_selection_candidates(
             item.row,
             getattr(item, "prepared_evidence", None),
             source_candidate_cost(item, turn_budget) if source_mode else None,
+            published_scores[item.chunk.pk].value
+            if item.chunk.pk in published_scores else None,
+            used_scorer.scorer_fingerprint
+            if item.chunk.pk in published_scores else None,
+            used_scorer.scoring_kind
+            if item.chunk.pk in published_scores else "rank_only",
+            "uncalibrated" if item.chunk.pk in published_scores else "unavailable",
+            source_start(item) if source_mode else None,
         )
         for item, value in zip(retained, relevance)
     )
